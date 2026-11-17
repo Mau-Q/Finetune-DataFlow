@@ -41,6 +41,39 @@ def test_frozen_reproducible_members_and_atomic_claim(setup):
     with pytest.raises(LibraryError):s.action(b['id'],i['id'],'submit',decision(claimed),owner,['review'])
 
 
+def test_delete_unreviewed_batch_removes_items_and_context(setup):
+    _,service,_,batch=setup
+    bid=batch['id']
+    with pytest.raises(LibraryError) as forbidden:
+        service.delete(bid,'r1',['review'],batch['version'])
+    assert forbidden.value.status==403
+    with pytest.raises(LibraryError) as stale:
+        service.delete(bid,'dev',['develop'],batch['version']+1)
+    assert stale.value.status==409
+    assert service.delete(bid,'dev',['develop'],batch['version'])=={'deleted':bid}
+    with service.db.reading() as c:
+        assert not c.execute('SELECT 1 FROM review_items WHERE batch=?',(bid,)).fetchone()
+        assert not c.execute('SELECT 1 FROM review_context WHERE batch=?',(bid,)).fetchone()
+    assert not service.list('dev',['develop'])
+
+
+def test_delete_preserves_submitted_reviews_and_exports(setup):
+    _,service,body,batch=setup
+    item=service.detail(batch['id'],'r1',['review'])['items'][0]
+    item=service.action(batch['id'],item['id'],'claim',{'version':item['version']},'r1',['review'])
+    service.action(batch['id'],item['id'],'submit',decision(item),'r1',['review'])
+    with pytest.raises(LibraryError) as reviewed:
+        service.delete(batch['id'],'dev',['develop'],batch['version'])
+    assert reviewed.value.status==409
+    assert service.detail(batch['id'],'dev',['develop'])['summary']['submitted']==1
+    other=service.create(dict(body,request_id='exported'),'dev')
+    with service.db.transaction() as c:
+        c.execute('INSERT INTO data_exports VALUES(?,?,?)',('export_fixture','fixture',service.db.encode({'batch':other['id']})))
+    with pytest.raises(LibraryError) as exported:
+        service.delete(other['id'],'dev',['develop'],other['version'])
+    assert exported.value.status==409
+
+
 def test_revision_conflict_validation_idempotency_and_history(setup):
     lib,s,body,b=setup;i=s.detail(b['id'],'r1',['review'])['items'][0]
     i=s.action(b['id'],i['id'],'claim',{'version':1},'r1',['review'])

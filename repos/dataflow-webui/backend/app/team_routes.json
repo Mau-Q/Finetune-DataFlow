@@ -732,6 +732,12 @@
     "function": "review_detail"
   },
   {
+    "method": "DELETE",
+    "path": "/api/v1/team-data/reviews/{bid}",
+    "source": "app/api/v1/endpoints/team_data.py",
+    "function": "delete_review"
+  },
+  {
     "method": "POST",
     "path": "/api/v1/team-data/reviews/{bid}/close",
     "source": "app/api/v1/endpoints/team_data.py",

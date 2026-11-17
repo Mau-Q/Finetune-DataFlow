@@ -59,6 +59,12 @@ def review_detail(bid:str,request:Request):
     return call(reviews().detail,bid,user,roles)
 
 
+@router.delete('/reviews/{bid}')
+async def delete_review(bid:str,request:Request):
+    user,roles=identity(request)
+    return call(reviews().delete,bid,user,roles,(await object_body(request)).get('version'))
+
+
 @router.post('/reviews/{bid}/close')
 async def close_review(bid:str,request:Request):
     user,roles=identity(request);body=await object_body(request)

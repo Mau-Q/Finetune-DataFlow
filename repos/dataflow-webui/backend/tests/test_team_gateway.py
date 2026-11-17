@@ -85,6 +85,23 @@ def test_review_context_can_be_framed_only_on_same_origin(tmp_path):
         assert client.get('/api/v1/library/drafts').headers['X-Frame-Options']=='DENY'
 
 
+def test_review_delete_route_requires_develop_permission(tmp_path):
+    app=create_gateway(tmp_path/'state',FakeWorkers(),secure=False)
+    store=app.state.store
+    store.initialize('owner',PASS,tmp_path/'legacy')
+    with TestClient(app) as owner, TestClient(app) as reviewer:
+        account=login(owner)
+        invitation=store.invite(account,'reviewer')
+        store.accept(invitation['invitation'],PASS)
+        store.member(account,'default',invitation['user_id'],['review'],0)
+        login(reviewer,'reviewer')
+        owner.headers['X-Project-ID']='default'
+        reviewer.headers['X-Project-ID']='default'
+        path='/api/v1/team-data/reviews/review_fixture'
+        assert reviewer.request('DELETE',path,json={'version':1}).status_code==403
+        assert owner.request('DELETE',path,json={'version':1}).status_code==200
+
+
 def test_explicit_admin_entry_is_audited(tmp_path):
     app=create_gateway(tmp_path/'state',FakeWorkers(),secure=False);s=app.state.store;s.initialize('owner',PASS,tmp_path/'legacy')
     with TestClient(app) as client:

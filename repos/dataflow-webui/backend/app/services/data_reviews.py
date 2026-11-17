@@ -192,6 +192,22 @@ class DataReviews:
             b.update(status='closed',version=b['version']+1,closed_by=actor,closed_at=_now())
             c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid));return b
 
+    def delete(self,bid,actor,roles,version):
+        if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)
+        with self.lib._writing():
+            with self.db.transaction() as c:
+                b=self._batch(c,bid,actor,roles)
+                if b['version']!=version:raise LibraryError('批次已更新，请刷新',409)
+                items=[json.loads(r[0]) for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))]
+                if any(i.get('decision') or i.get('history') for i in items):
+                    raise LibraryError('批次已有评测记录，不能删除；可关闭批次',409)
+                if any(json.loads(r[0]).get('batch')==bid for r in c.execute('SELECT payload FROM data_exports')):
+                    raise LibraryError('批次已有导出快照，不能删除',409)
+                c.execute('DELETE FROM review_context WHERE batch=?',(bid,))
+                c.execute('DELETE FROM review_items WHERE batch=?',(bid,))
+                c.execute('DELETE FROM review_batches WHERE id=?',(bid,))
+                return {'deleted':bid}
+
     def passed(self,bid,actor,roles):
         return [i for i in self.detail(bid,actor,roles)['items'] if i['decision'] and i['decision']['conclusion']=='pass']
 

@@ -172,7 +172,7 @@
                                 {{ b.total_available }}
                             </td>
                             <td>{{ state(b.status) }}</td>
-                            <td><button @click="openBatch(b.id)">进入评测</button></td>
+                            <td><button @click="openBatch(b.id)">进入评测</button><button v-if="canDevelop && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
                         </tr>
                     </tbody>
                 </table>
@@ -930,6 +930,14 @@ async function closeBatch() {
             version: batch.value.version
         })
         await openRaw(batch.value.id)
+    })
+}
+async function deleteBatch(b) {
+    if (!window.confirm(`删除「${b.name}」及其未提交的评测进度？此操作无法撤销。`)) return
+    await action(async () => {
+        await request(`/api/v1/team-data/reviews/${b.id}`, { version: b.version }, 'DELETE')
+        batches.value = await request('/api/v1/team-data/reviews')
+        notice.value = '批次已删除。'
     })
 }
 async function derive() {
