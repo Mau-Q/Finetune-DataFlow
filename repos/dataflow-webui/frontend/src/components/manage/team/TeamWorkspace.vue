@@ -328,7 +328,7 @@
                                             <option value="reject">拒绝</option>
                                         </select></label
                                     ><div class="tag-options"><span>问题标签（可多选，可不选）</span>
-                                        <div><label v-for="t in batch.template.tags" :key="t" class="tag-option"><input type="checkbox" v-model="tags" :value="t" />{{ t }}</label></div>
+                                        <div><label v-for="t in batch.template.tags" :key="t" class="tag-option" :class="{ 'tag-selected': tags.includes(t) }"><input type="checkbox" v-model="tags" :value="t" />{{ t }}</label></div>
                                     </div><label class="wide"
                                         >评语<textarea v-model="comment" rows="3" />
                                     </label>
@@ -345,7 +345,7 @@
                                     ><button type="button" @click="save(true)">
                                         跳过，稍后继续</button
                                     ><button class="primary">提交评测</button
-                                    ><small v-if="dirty">有未保存内容</small>
+                                    ><small v-if="dirty">内容已更改，请保存进度或提交评测</small>
                                 </div>
                             </fieldset>
                             <p v-if="item.decision" class="feedback">
@@ -1027,6 +1027,10 @@ async function changePassword() {
     })
 }
 watch(
+    dirty,
+    (changed) => { if (changed) notice.value = '' }
+)
+watch(
     [exportForm, mapping, referencesOnly],
     () => {
         preview.value = null
@@ -1226,8 +1230,9 @@ textarea {
     width: auto;
 }
 .tag-options > div { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
-.tag-option { display: flex; align-items: center; gap: 6px; margin: 0; }
-.tag-option input { width: auto; margin: 0; }
+.tag-option { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 8px; border: 1px solid var(--team-border); border-radius: 6px; cursor: pointer; }
+.tag-option.tag-selected { color: var(--team-accent); border-color: var(--team-accent); background: color-mix(in srgb, var(--team-accent) 10%, var(--team-panel)); }
+.tag-option input { appearance: auto; width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--team-accent); }
 .feedback {
     padding: 12px 16px;
     margin: 14px 0;
