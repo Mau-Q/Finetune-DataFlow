@@ -73,6 +73,18 @@ def test_csrf_origin_and_login_rate_limit(tmp_path):
         assert client.post('/team/login',json={'name':'bad','password':'wrong'},headers={'Origin':'http://testserver'}).status_code==429
 
 
+def test_review_context_can_be_framed_only_on_same_origin(tmp_path):
+    app=create_gateway(tmp_path/'state',FakeWorkers(),secure=False)
+    app.state.store.initialize('owner',PASS,tmp_path/'legacy')
+    with TestClient(app) as client:
+        login(client)
+        client.headers['X-Project-ID']='default'
+        context=client.get('/api/v1/team-data/reviews/b/items/i/context/c')
+        assert context.status_code==200
+        assert context.headers['X-Frame-Options']=='SAMEORIGIN'
+        assert client.get('/api/v1/library/drafts').headers['X-Frame-Options']=='DENY'
+
+
 def test_explicit_admin_entry_is_audited(tmp_path):
     app=create_gateway(tmp_path/'state',FakeWorkers(),secure=False);s=app.state.store;s.initialize('owner',PASS,tmp_path/'legacy')
     with TestClient(app) as client:

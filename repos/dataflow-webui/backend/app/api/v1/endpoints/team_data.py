@@ -139,7 +139,9 @@ def review_context(bid:str,iid:str,cid:str,request:Request):
     if not path.is_file() or _hash(path.read_bytes())!=row[1]:raise HTTPException(409,'固定来源文件已缺失或变化')
     # Text/JSON are rendered as plain text; HTML/SVG and active formats are attachments.
     mime='application/pdf' if path.suffix.lower()=='.pdf' else 'text/plain; charset=utf-8'
-    return FileResponse(path,filename=row[2],media_type=mime,content_disposition_type='inline',headers={'Content-Security-Policy':'sandbox','X-Content-Type-Options':'nosniff'})
+    headers={'X-Content-Type-Options':'nosniff'}
+    if mime!='application/pdf':headers['Content-Security-Policy']='sandbox'
+    return FileResponse(path,filename=row[2],media_type=mime,content_disposition_type='inline',headers=headers)
 
 
 @router.get('/drafts/{draft_id}/review-status')

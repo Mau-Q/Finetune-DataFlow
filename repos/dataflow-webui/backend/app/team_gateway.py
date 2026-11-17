@@ -92,7 +92,10 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
         response=await call_next(request)
         response.headers['X-Content-Type-Options']='nosniff'
         response.headers['Referrer-Policy']='same-origin'
-        response.headers['X-Frame-Options']='DENY'
+        # Review context is an authenticated, same-origin preview. Other responses
+        # must remain unavailable to frames.
+        review_context=re.fullmatch(r'/api/v1/team-data/reviews/[^/]+/items/[^/]+/context/[^/]+',request.url.path)
+        response.headers['X-Frame-Options']='SAMEORIGIN' if review_context else 'DENY'
         if request.url.path.startswith(('/api/','/team/')):response.headers['Cache-Control']='no-store'
         return response
 

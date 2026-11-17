@@ -74,7 +74,7 @@
                                 <td colspan="4" class="detail">
                                     <p>输入覆盖率：未知。产物条数不代表输入覆盖率。</p>
                                     <p v-for="d in s.datasets" :key="d.id">
-                                        <a :href="draftUrl(d.id)">{{ d.name }}</a> · 本来源
+                                        <a :href="draftUrl(d.id)" @click.prevent="openDraft(d.id)">{{ d.name }}</a> · 本来源
                                         {{ d.source_sample_count }} 条 / 集合
                                         {{ d.total_sample_count }} 条
                                         {{ d.archived ? '（已归档）' : '' }}
@@ -273,7 +273,7 @@
                                         rel="noopener"
                                         >查看 {{ c.name }}</a
                                     >
-                                </p><iframe v-for="c in item.context || []" :key="'frame-'+c.id" :src="`/api/v1/team-data/reviews/${batch.id}/items/${item.id}/context/${c.id}`" :title="c.name" sandbox="allow-same-origin" class="context-frame"></iframe>
+                                </p><iframe v-for="c in item.context || []" :key="'frame-'+c.id" :src="`/api/v1/team-data/reviews/${batch.id}/items/${item.id}/context/${c.id}`" :title="c.name" :sandbox="/\.pdf$/i.test(c.name) ? undefined : 'allow-same-origin'" class="context-frame"></iframe>
                                 <small>修订 {{ item.revision.slice(0, 16) }}</small>
                             </section>
                             <section class="card">
@@ -592,10 +592,13 @@
 </template>
 <script setup>
 import {readWorkspaceState,writeWorkspaceState} from '@/hooks/dataflow/workspaceState'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { request } from './client'
 const props = defineProps(['user', 'project', 'selection']),
     emit = defineEmits(['refresh'])
+const teamWorkspace = inject('teamWorkspace', null)
+const router = useRouter()
 const roles = computed(() => props.project?.roles || []),
     canDevelop = computed(() => roles.value.some((r) => ['manage', 'develop'].includes(r))),
     canReview = computed(() => roles.value.includes('review'))
@@ -754,7 +757,12 @@ const formState = () =>
               : i.skipped
                 ? '稍后处理'
                 : '待领取',
-    draftUrl = (id) => `/#/m/training-datasets?dataset=${encodeURIComponent(id)}`
+    draftLocation = (id) => ({ path: '/m/training-datasets', query: { dataset: id } }),
+    draftUrl = (id) => router.resolve(draftLocation(id)).href
+async function openDraft(id) {
+    if (teamWorkspace && !teamWorkspace.show(false)) return
+    await router.push(draftLocation(id))
+}
 async function action(fn) {
     if (busy.value) return
     busy.value = true
