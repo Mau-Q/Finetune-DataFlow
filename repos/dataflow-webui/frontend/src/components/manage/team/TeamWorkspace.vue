@@ -216,6 +216,7 @@
                         ><span>通过 / 已提交</span>
                     </div>
                 </div>
+                <p class="feedback" v-if="batch.summary.submitted">问题标签统计：{{ Object.entries(batch.summary.tags || {}).filter(([, count]) => count).map(([tag, count]) => `${tag} ${count} 条`).join(' · ') || '暂无' }}</p>
                 <div v-if="item" class="workbench">
                     <aside>
                         <button
@@ -295,6 +296,8 @@
                             </section>
                         </div>
                         <form class="card" @submit.prevent="submit">
+                            <p v-if="error" role="alert" class="team-error feedback">{{ error }}</p>
+                            <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
                             <fieldset :disabled="!owned || busy">
                                 <legend>人工评测</legend>
                                 <div
@@ -324,13 +327,9 @@
                                             <option value="needs_changes">需修改</option>
                                             <option value="reject">拒绝</option>
                                         </select></label
-                                    ><label
-                                        >问题标签<select v-model="tags" multiple>
-                                            <option v-for="t in batch.template.tags" :key="t">
-                                                {{ t }}
-                                            </option>
-                                        </select></label
-                                    ><label class="wide"
+                                    ><div class="tag-options"><span>问题标签（可多选，可不选）</span>
+                                        <div><label v-for="t in batch.template.tags" :key="t" class="tag-option"><input type="checkbox" v-model="tags" :value="t" />{{ t }}</label></div>
+                                    </div><label class="wide"
                                         >评语<textarea v-model="comment" rows="3" />
                                     </label>
                                 </div>
@@ -352,7 +351,7 @@
                             <p v-if="item.decision" class="feedback">
                                 {{ result(item.decision.conclusion) }} ·
                                 {{ item.decision.reviewer }} · {{ date(item.decision.time)
-                                }}<br />{{ item.decision.comment }}
+                                }}<br />问题标签：{{ item.decision.tags?.join('、') || '无' }}<br />{{ item.decision.comment }}
                             </p>
                             <details v-if="item.history.length">
                                 <summary>历史记录</summary>
@@ -1226,6 +1225,9 @@ textarea {
 .check input {
     width: auto;
 }
+.tag-options > div { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+.tag-option { display: flex; align-items: center; gap: 6px; margin: 0; }
+.tag-option input { width: auto; margin: 0; }
 .feedback {
     padding: 12px 16px;
     margin: 14px 0;
