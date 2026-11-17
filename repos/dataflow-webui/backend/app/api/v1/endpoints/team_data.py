@@ -71,6 +71,12 @@ async def close_review(bid:str,request:Request):
     return call(reviews().close,bid,user,roles,body.get('version'))
 
 
+@router.post('/reviews/{bid}/claim')
+async def claim_reviews(bid:str,request:Request):
+    user,roles=identity(request);body=await object_body(request)
+    return call(reviews().claim_many,bid,body.get('count'),user,roles)
+
+
 @router.post('/reviews/{bid}/derive')
 def derive_review(bid:str,request:Request):
     user,roles=identity(request)

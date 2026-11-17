@@ -129,6 +129,23 @@ class DataReviews:
             raise LibraryError('所有必评维度需要 1–5 整数或无法判断原因')
         return {'scores':scores,'conclusion':conclusion,'comment':comment,'tags':tags}
 
+    def claim_many(self,bid,count,actor,roles):
+        if type(count) is not int or not 1<=count<=10000:raise LibraryError('领取数量需为 1–10000 的整数')
+        with self.lib._writing():
+            with self.db.transaction() as c:
+                b=self._batch(c,bid,actor,roles)
+                if 'review' not in roles or actor not in b['reviewers']:raise LibraryError('未获此批次评测权限',403)
+                if b['status']!='in_progress':raise LibraryError('批次已关闭或完成',409)
+                claimed=[]
+                for row in c.execute('SELECT id,payload FROM review_items WHERE batch=? ORDER BY rowid',(bid,)).fetchall():
+                    item=json.loads(row[1])
+                    if item['status']!='pending':continue
+                    item.update(status='claimed',owner=actor,skipped=False,version=item['version']+1)
+                    c.execute('UPDATE review_items SET payload=? WHERE id=?',(self.db.encode(item),row[0]))
+                    claimed.append(item['id'])
+                    if len(claimed)>=count:break
+                return {'claimed':claimed,'count':len(claimed)}
+
     def action(self,bid,iid,operation,body,actor,roles):
         with self.lib._writing():
             with self.db.transaction() as c:

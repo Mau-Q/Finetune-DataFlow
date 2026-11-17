@@ -745,6 +745,12 @@
   },
   {
     "method": "POST",
+    "path": "/api/v1/team-data/reviews/{bid}/claim",
+    "source": "app/api/v1/endpoints/team_data.py",
+    "function": "claim_reviews"
+  },
+  {
+    "method": "POST",
     "path": "/api/v1/team-data/reviews/{bid}/derive",
     "source": "app/api/v1/endpoints/team_data.py",
     "function": "derive_review"

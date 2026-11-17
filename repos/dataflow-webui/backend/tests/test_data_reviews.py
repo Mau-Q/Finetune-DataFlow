@@ -22,6 +22,20 @@ def decision(item,**extras):
     return dict(version=item['version'],request_id='decision',scores={'correctness':5,'support':5,'usability':5},conclusion='pass',**extras)
 
 
+def test_bulk_claim_is_atomic_and_respects_permissions(setup):
+    _,service,_,batch=setup
+    bid=batch['id']
+    with pytest.raises(LibraryError):service.claim_many(bid,1,'outsider',['review'])
+    with pytest.raises(LibraryError):service.claim_many(bid,0,'r1',['review'])
+    with ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda user: service.claim_many(bid,2,user,['review']),['r1','r2']))
+    claimed=[iid for result in results for iid in result['claimed']]
+    assert len(claimed)==len(set(claimed))==2
+    items=service.detail(bid,'dev',['develop'])['items']
+    assert all(i['status']=='claimed' and i['owner'] in ('r1','r2') for i in items)
+    assert service.claim_many(bid,2,'r1',['review'])['count']==0
+
+
 def test_frozen_reproducible_members_and_atomic_claim(setup):
     lib,s,body,b=setup
     assert s.create(body,'dev')['id']==b['id']

@@ -216,6 +216,13 @@
                         ><span>通过 / 已提交</span>
                     </div>
                 </div>
+                <div v-if="canReview && batch.status === 'in_progress'" class="tools">
+                    <label class="bulk-count">领取数量<input v-model.number="claimCount" type="number" min="1" max="10000" /></label>
+                    <button :disabled="busy" @click="claimMany">批量领取待领取样本</button>
+                    <small>按列表顺序领取，已领取的样本不会重复分配。</small>
+                </div>
+                <p v-if="error" role="alert" class="team-error feedback">{{ error }}</p>
+                <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
                 <p class="feedback" v-if="batch.summary.submitted">问题标签统计：{{ Object.entries(batch.summary.tags || {}).filter(([, count]) => count).map(([tag, count]) => `${tag} ${count} 条`).join(' · ') || '暂无' }}</p>
                 <div v-if="item" class="workbench">
                     <aside>
@@ -669,6 +676,7 @@ const tab = ref(canDevelop.value ? 'sources' : 'reviews'),
     newPassword = ref(''),
     memberForm = ref({ user: '', roles: [], version: 0 })
 const allProjects=ref([])
+const claimCount=ref(20)
 const eligibleReviewers=ref([]), selectedReviewers=ref([props.user.id])
 const templateJson = ref(
         JSON.stringify(
@@ -897,6 +905,20 @@ async function itemRaw(operation, extra = {}) {
 }
 async function actItem(operation, extra = {}) {
     await action(() => itemRaw(operation, extra))
+}
+async function claimMany() {
+    if (!Number.isInteger(claimCount.value) || claimCount.value < 1 || claimCount.value > 10000) {
+        error.value = '领取数量需为 1–10000 的整数'
+        return
+    }
+    if (!discard()) return
+    await action(async () => {
+        const result = await request(`/api/v1/team-data/reviews/${batch.value.id}/claim`, { count: claimCount.value })
+        batch.value = await request(`/api/v1/team-data/reviews/${batch.value.id}`)
+        if (result.claimed.length) index.value = batch.value.items.findIndex(i => i.id === result.claimed[0])
+        loadItem()
+        notice.value = result.count ? `已领取 ${result.count} 条样本。` : '没有待领取的样本。'
+    })
 }
 async function save(skipped) {
     await action(async () => {
@@ -1230,6 +1252,8 @@ textarea {
     width: auto;
 }
 .tag-options > div { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+.bulk-count { display: flex; align-items: center; gap: 8px; margin: 0; }
+.bulk-count input { width: 88px; }
 .tag-option { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 8px; border: 1px solid var(--team-border); border-radius: 6px; cursor: pointer; }
 .tag-option.tag-selected { color: var(--team-accent); border-color: var(--team-accent); background: color-mix(in srgb, var(--team-accent) 10%, var(--team-panel)); }
 .tag-option input { appearance: auto; width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--team-accent); }
