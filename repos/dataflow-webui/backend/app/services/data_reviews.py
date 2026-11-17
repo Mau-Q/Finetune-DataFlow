@@ -199,7 +199,7 @@ class DataReviews:
                 b=self._batch(c,bid,actor,roles)
                 if b['version']!=version:raise LibraryError('批次已更新，请刷新',409)
                 items=[json.loads(r[0]) for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))]
-                if any(i.get('decision') or i.get('history') for i in items):
+                if any(i.get('decision') or any(h.get('conclusion') for h in i.get('history',[])) for i in items):
                     raise LibraryError('批次已有评测记录，不能删除；可关闭批次',409)
                 if any(json.loads(r[0]).get('batch')==bid for r in c.execute('SELECT payload FROM data_exports')):
                     raise LibraryError('批次已有导出快照，不能删除',409)

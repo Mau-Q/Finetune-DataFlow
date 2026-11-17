@@ -146,6 +146,8 @@
                     </div>
                 </form>
             </details>
+            <p v-if="!batch && error" role="alert" class="team-error feedback">{{ error }}</p>
+            <p v-if="!batch && notice" role="status" class="feedback">{{ notice }}</p>
             <div v-if="!batch" class="table-wrap">
                 <table>
                     <thead>

@@ -44,6 +44,9 @@ def test_frozen_reproducible_members_and_atomic_claim(setup):
 def test_delete_unreviewed_batch_removes_items_and_context(setup):
     _,service,_,batch=setup
     bid=batch['id']
+    item=service.detail(bid,'r1',['review'])['items'][0]
+    item=service.action(bid,item['id'],'claim',{'version':item['version']},'r1',['review'])
+    service.action(bid,item['id'],'release',{'version':item['version'],'reason':'本人释放'},'r1',['review'])
     with pytest.raises(LibraryError) as forbidden:
         service.delete(bid,'r1',['review'],batch['version'])
     assert forbidden.value.status==403
@@ -66,6 +69,10 @@ def test_delete_preserves_submitted_reviews_and_exports(setup):
         service.delete(batch['id'],'dev',['develop'],batch['version'])
     assert reviewed.value.status==409
     assert service.detail(batch['id'],'dev',['develop'])['summary']['submitted']==1
+    submitted=service.detail(batch['id'],'dev',['develop'])['items'][0]
+    service.action(batch['id'],submitted['id'],'reopen',{'version':submitted['version'],'reason':'重新核对'},'dev',['develop'])
+    with pytest.raises(LibraryError):
+        service.delete(batch['id'],'dev',['develop'],batch['version'])
     other=service.create(dict(body,request_id='exported'),'dev')
     with service.db.transaction() as c:
         c.execute('INSERT INTO data_exports VALUES(?,?,?)',('export_fixture','fixture',service.db.encode({'batch':other['id']})))
