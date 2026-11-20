@@ -22,6 +22,26 @@ def decision(item,**extras):
     return dict(version=item['version'],request_id='decision',scores={'correctness':5,'support':5,'usability':5},conclusion='pass',**extras)
 
 
+def test_create_looks_up_shared_task_once(setup, tmp_path):
+    lib,_,body,_=setup
+    source=tmp_path/'input.jsonl';source.write_text('{"text":"source"}\n')
+    from app.services.data_library import _hash
+    class Tasks:
+        calls=0
+        def get(self, task_id):
+            self.calls+=1
+            return {'pipeline_config':{'execution_options':{'input_snapshot':{'path':str(source),'sha256':_hash(source.read_bytes())}}}}
+    tasks=Tasks()
+    with lib._writing():
+        draft=lib._get('drafts',body['source'])
+        draft['sample_sources']={sid:[{'task_id':'same-task'}] for sid in draft['sample_ids']}
+        lib.db.put('drafts',draft)
+    service=DataReviews(lib,tasks)
+    batch=service.create(dict(body,count=3,request_id='cached'),'dev')
+    assert tasks.calls==1
+    assert all(len(item['context'])==1 for item in service.detail(batch['id'],'dev',['develop'])['items'])
+
+
 def test_bulk_claim_is_atomic_and_respects_permissions(setup):
     _,service,_,batch=setup
     bid=batch['id']

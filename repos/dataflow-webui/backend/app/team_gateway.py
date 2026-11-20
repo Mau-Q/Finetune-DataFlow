@@ -6,6 +6,7 @@ import re
 import os
 from pathlib import Path
 import secrets
+import httpx
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -362,7 +363,10 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
                 raise LibraryError('内容已更新，请刷新后保留并重新提交编辑',409)
             client=await workers.client(project)
             async with client:
-                response=await client.request(request.method,request.url.path,params=request.query_params,content=body,headers=headers)
+                try:
+                    response=await client.request(request.method,request.url.path,params=request.query_params,content=body,headers=headers)
+                except httpx.TimeoutException as exc:
+                    raise LibraryError('项目服务响应超时。操作可能仍在后台完成，请刷新列表确认后再重试。',504) from exc
             effective_status=response.status_code
             if 'application/json' in response.headers.get('content-type',''):
                 result=response.json()

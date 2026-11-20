@@ -67,12 +67,16 @@ class DataReviews:
                 bid='review_'+uuid.uuid4().hex
                 batch={'id':bid,'source':rec['id'],'draft_id':rec.get('draft_id',rec['id']),'kind':kind,'name':body.get('name') or rec['name']+' · 人工评测','total_available':len(rows),'count':count,'seed':seed,'sampled':count<len(rows),'template':template,'reviewers':list(dict.fromkeys(reviewers)),'created_by':actor,'created_at':_now(),'status':'in_progress','version':1,'media_bindings':rec.get('media_bindings',{}),'modality':rec['modality'],'training_type':rec.get('training_type','sft')}
                 c.execute('INSERT INTO review_batches VALUES(?,?,?)',(bid,actor+':'+key,self.db.encode(batch)))
+                task_cache={}
                 for position in positions:
                     sid=ids[position];rev=self.remember(c,sid,rows[position]);item={'id':'item_'+uuid.uuid4().hex,'batch':bid,'sample_id':sid,'revision':rev,'original_revision':rev,'row':rows[position],'original_row':rows[position],'sources':rec.get('sample_sources',{}).get(sid,[]),'source_missing':not rec.get('sample_sources',{}).get(sid),'status':'pending','owner':None,'version':1,'saved':{},'decision':None,'history':[],'skipped':False}
                     item['context']=[]
                     context_seen=set()
                     for source in item['sources']:
-                        task=self.tasks.get(source.get('task_id')) if self.tasks else None
+                        task_id=source.get('task_id')
+                        if task_id not in task_cache:
+                            task_cache[task_id]=self.tasks.get(task_id) if self.tasks and task_id else None
+                        task=task_cache[task_id]
                         frozen=(task or {}).get('pipeline_config',{}).get('execution_options',{}).get('input_snapshot',{})
                         entries=frozen.get('materials') or ([frozen] if frozen.get('path') else [])
                         for entry in entries:
