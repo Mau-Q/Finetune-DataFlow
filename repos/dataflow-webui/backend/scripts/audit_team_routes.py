@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 BASE=Path(__file__).resolve().parents[1]
-PREFIXES={'datasets':'datasets','operators':'operators','tasks':'tasks','pipelines':'pipelines','prompts':'prompts','serving':'serving','preferences':'preferences','json_schemas':'json_schemas','data_library':'library','generation':'generation','multimodal':'multimodal','model_training':'training','team_data':'team-data'}
+PREFIXES={'datasets':'datasets','operators':'operators','tasks':'tasks','pipelines':'pipelines','prompts':'prompts','serving':'serving','preferences':'preferences','json_schemas':'json_schemas','data_library':'library','generation':'generation','multimodal':'multimodal','model_training':'training','team_data':'team-data','visualization':'visualization'}
 records=[]
 for module,prefix in PREFIXES.items():
     source=BASE/'app/api/v1/endpoints'/f'{module}.py'

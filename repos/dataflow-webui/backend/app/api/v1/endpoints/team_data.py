@@ -43,6 +43,7 @@ def identity(request):
 @router.get('/reviews')
 def list_reviews(request:Request):
     user,roles=identity(request)
+    if 'reviews.export' in roles:roles=[*roles,'develop']
     return call(reviews().list,user,roles)
 
 
@@ -110,15 +111,15 @@ def exports():
 @router.get('/exports')
 def list_exports(request:Request):
     user,roles=identity(request)
-    if not set(roles)&{'manage','develop'}:raise HTTPException(403,'需要开发权限')
-    return call(exports().list)
+    return call(exports().list,roles)
 
 
 @router.post('/exports/preview')
 async def preview_export(request:Request):
     user,roles=identity(request)
-    if not set(roles)&{'manage','develop'}:raise HTTPException(403,'需要开发权限')
-    return call(exports().preview,await object_body(request),user,roles)
+    body=await object_body(request)
+    if not exports().allowed(body.get('format'),roles):raise HTTPException(403,'未获此格式的导出权限')
+    return call(exports().preview,body,user,roles)
 
 
 @router.post('/exports')
@@ -132,8 +133,7 @@ async def create_export(request:Request):
 def download_export(eid:str,request:Request):
     from fastapi.responses import FileResponse
     user,roles=identity(request)
-    if not set(roles)&{'manage','develop'}:raise HTTPException(403,'需要开发权限')
-    path=call(exports().download,eid)
+    path=call(exports().download,eid,roles)
     return FileResponse(path,filename=path.name)
 
 

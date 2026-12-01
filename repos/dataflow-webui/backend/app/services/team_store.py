@@ -8,6 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from app.services.data_library import LibraryError
+from app.services.team_permissions import ALL, LEGACY, TEMPLATES, effective
 
 
 def digest(value):
@@ -30,7 +31,8 @@ def verify(password, stored):
 
 
 class TeamStore:
-    def __init__(self, root):
+    def __init__(self, root, *, development=False):
+        self.development = development
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / 'team.sqlite3'
@@ -44,12 +46,31 @@ class TeamStore:
               roles TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(project,user));
             CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user TEXT REFERENCES users(id),
               csrf TEXT NOT NULL, expires REAL NOT NULL, project TEXT);
-            CREATE TABLE IF NOT EXISTS invitations(token TEXT PRIMARY KEY, user TEXT REFERENCES users(id), expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS deleted_users(id TEXT PRIMARY KEY, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY, count INTEGER NOT NULL, since REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT, project TEXT, action TEXT, object TEXT, time REAL, result TEXT);
             CREATE TABLE IF NOT EXISTS versions(project TEXT, object TEXT, version INTEGER, PRIMARY KEY(project,object));
             PRAGMA user_version=1;
             ''')
+        with self.tx() as c:
+            c.execute('DROP TABLE IF EXISTS invitations')
+            exists = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='permission_templates'").fetchone()
+            if not exists:
+                c.execute('''CREATE TABLE permission_templates(
+                    id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL,
+                    permissions TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1)''')
+                c.executemany(
+                    'INSERT INTO permission_templates(id,name,permissions) VALUES(?,?,?)',
+                    [(secrets.token_hex(12), name, json.dumps(grants)) for name, grants in TEMPLATES.items()],
+                )
+            # The initialization audit identifies the original LAN administrator.
+            # Local development derives its administrator from the dedicated identity.
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='single_lan_admin'").fetchone():
+                c.execute("""UPDATE users SET admin=0 WHERE admin<>0 AND id IS NOT (
+                    SELECT actor FROM audit WHERE action='migration-v1' AND object='legacy-import' ORDER BY id LIMIT 1
+                )""")
+                c.execute("UPDATE users SET enabled=1 WHERE id='local-development'")
+                c.execute('CREATE UNIQUE INDEX single_lan_admin ON users(admin) WHERE admin=1')
         self.path.chmod(0o600)
 
     @contextmanager
@@ -95,7 +116,7 @@ class TeamStore:
         uid = 'local-development'
         root = str(Path(workspace).resolve())
         with self.tx() as c:
-            c.execute("INSERT OR IGNORE INTO users(id,name,password,admin) VALUES(?,?,'unusable',1)",
+            c.execute("INSERT OR IGNORE INTO users(id,name,password) VALUES(?,?,'unusable')",
                       (uid, '本地开发者'))
             user = c.execute('SELECT enabled FROM users WHERE id=?', (uid,)).fetchone()
             if not user or not user['enabled']:
@@ -134,66 +155,171 @@ class TeamStore:
             r = c.execute('SELECT u.id,u.name,u.admin,s.csrf,s.project FROM sessions s JOIN users u ON u.id=s.user WHERE s.token=? AND s.expires>? AND u.enabled=1', (digest(token or ''), time.time())).fetchone()
             if not r:
                 raise LibraryError('请登录', 401)
-            return dict(r)
+            return self.account(r)
+
+    def account(self, row):
+        if self.development:
+            return dict(row, admin=int(row['id'] == 'local-development'))
+        return dict(row)
 
     def projects(self, uid):
         with self.tx() as c:
-            return [dict(r, roles=r['roles'].split(',')) for r in c.execute('SELECT p.id,p.name,m.roles,m.version FROM projects p JOIN members m ON m.project=p.id WHERE m.user=?', (uid,)) if r['roles']]
+            return [dict(r, roles=r['roles'].split(','), permissions=sorted(effective(r['roles'].split(',')))) for r in c.execute('SELECT p.id,p.name,m.roles,m.version FROM projects p JOIN members m ON m.project=p.id WHERE m.user=?', (uid,)) if r['roles']]
 
     def access(self, uid, project):
         with self.tx() as c:
             r = c.execute('SELECT p.*,m.roles FROM projects p JOIN members m ON p.id=m.project WHERE p.id=? AND m.user=?', (project, uid)).fetchone()
             if not r or not r['roles']:
                 raise LibraryError('资源不存在', 404)
-            return dict(r, roles=r['roles'].split(','))
+            grants = r['roles'].split(',')
+            return dict(r, roles=grants, permissions=effective(grants))
 
-    def invite(self, actor, name, admin=False, ttl=3600, reset=None):
+    @staticmethod
+    def validate_permissions(permissions):
+        if not isinstance(permissions, list) or any(not isinstance(p, str) or p not in ALL for p in permissions):
+            raise LibraryError('项目权限无效')
+        return set(permissions)
+
+    def permission_templates(self):
+        with self.tx() as c:
+            return [
+                dict(row, permissions=json.loads(row['permissions']))
+                for row in c.execute('SELECT * FROM permission_templates ORDER BY rowid')
+            ]
+
+    def save_permission_template(self, name, permissions, *, template_id=None, version=None):
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or name.strip() == '清空':
+            raise LibraryError('模板名称需为 1–60 个字符，且不能使用「清空」')
+        name = name.strip()
+        grants = json.dumps(sorted(self.validate_permissions(permissions)))
+        with self.tx() as c:
+            try:
+                if template_id is None:
+                    c.execute('INSERT INTO permission_templates(id,name,permissions) VALUES(?,?,?)',
+                              (secrets.token_hex(12), name, grants))
+                else:
+                    self.check_permission_template(c, template_id, version)
+                    c.execute('UPDATE permission_templates SET name=?, permissions=?, version=version+1 WHERE id=?',
+                              (name, grants, template_id))
+            except sqlite3.IntegrityError as exc:
+                raise LibraryError('模板名称已存在', 409) from exc
+
+    @staticmethod
+    def check_permission_template(c, template_id, version):
+        row = c.execute('SELECT version FROM permission_templates WHERE id=?', (template_id,)).fetchone()
+        if row is None:
+            raise LibraryError('权限模板不存在，请刷新列表', 404)
+        if type(version) is not int or row['version'] != version:
+            raise LibraryError('权限模板已变更，请刷新后重试', 409)
+
+    def delete_permission_template(self, template_id, version):
+        with self.tx() as c:
+            self.check_permission_template(c, template_id, version)
+            c.execute('DELETE FROM permission_templates WHERE id=?', (template_id,))
+
+    def project_grants(self, entries, *, versioned=False):
+        if not isinstance(entries, list):
+            raise LibraryError('项目授权必须为列表')
+        grants = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise LibraryError('项目授权无效')
+            project = entry.get('project')
+            if not isinstance(project, str) or not project or project in grants:
+                raise LibraryError('项目无效或重复')
+            permissions = self.validate_permissions(entry.get('permissions'))
+            version = entry.get('version') if versioned else 0
+            if type(version) is not int or version < 0:
+                raise LibraryError('项目授权版本无效')
+            grants[project] = (permissions, version)
+        return grants
+
+    def create_user(self, actor, name, password, project_grants=None):
+        if not actor['admin']:
+            raise LibraryError('需要系统管理权限', 403)
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
+            raise LibraryError('账号名无效')
+        name = name.strip()
+        if name == '本地开发者':
+            raise LibraryError('「本地开发者」是系统保留账号名')
+        hashed = password_hash(password)
+        assignments = self.project_grants([] if project_grants is None else project_grants)
+        uid = 'u_' + secrets.token_hex(12)
+        with self.tx() as c:
+            if c.execute('SELECT 1 FROM users WHERE name=?', (name,)).fetchone():
+                raise LibraryError('账号名已存在', 409)
+            c.execute('INSERT INTO users(id,name,password) VALUES(?,?,?)', (uid, name, hashed))
+            for project, (permissions, version) in assignments.items():
+                if not permissions:
+                    raise LibraryError('请为授权项目选择权限')
+                self.write_membership(c, actor, project, uid, permissions, version)
+            self.audit(c, actor['id'], None, 'create-user', uid)
+        return {'user_id': uid, 'name': name}
+
+    @staticmethod
+    def ordinary_user(c, uid):
+        target = c.execute('SELECT id,name,admin FROM users WHERE id=?', (uid,)).fetchone()
+        if not target:
+            raise LibraryError('账号不存在', 404)
+        if target['admin'] or uid == 'local-development':
+            raise LibraryError('此操作仅适用于普通用户', 409)
+        return target
+
+    def reset_user_password(self, actor, uid, password):
+        if not actor['admin']:
+            raise LibraryError('需要系统管理权限', 403)
+        hashed = password_hash(password)
+        with self.tx() as c:
+            self.ordinary_user(c, uid)
+            c.execute('UPDATE users SET password=? WHERE id=?', (hashed, uid))
+            c.execute('DELETE FROM sessions WHERE user=?', (uid,))
+            self.audit(c, actor['id'], None, 'reset-user-password', uid)
+
+    def delete_user(self, actor, uid):
         if not actor['admin']:
             raise LibraryError('需要系统管理权限', 403)
         with self.tx() as c:
-            uid = reset or 'u_' + secrets.token_hex(12)
-            if reset:
-                if not c.execute('SELECT 1 FROM users WHERE id=?', (uid,)).fetchone():
-                    raise LibraryError('账号不存在', 404)
-                c.execute("UPDATE users SET password='unusable' WHERE id=?", (uid,))
-                c.execute('DELETE FROM sessions WHERE user=?', (uid,))
-                c.execute('DELETE FROM invitations WHERE user=?', (uid,))
-            else:
-                if not isinstance(name, str) or not name.strip() or len(name)>120:
-                    raise LibraryError('账号名无效')
-                if c.execute('SELECT 1 FROM users WHERE name=?', (name,)).fetchone():
-                    raise LibraryError('账号名已存在',409)
-                c.execute('INSERT INTO users(id,name,password,admin,preferences) VALUES(?,?,?,?,?)', (uid,name,'unusable',int(admin),json.dumps({'language':'cn','theme':'light'})))
-            token = secrets.token_urlsafe(32)
-            c.execute('INSERT INTO invitations VALUES(?,?,?)', (digest(token),uid,time.time()+max(1,min(ttl,86400))))
-            self.audit(c, actor['id'], None, 'reset' if reset else 'invite', uid)
-            return {'user_id':uid,'invitation':token,'expires_in':max(1,min(ttl,86400))}
-
-    def accept(self, token, password):
-        hashed = password_hash(password)
-        with self.tx() as c:
-            row = c.execute('SELECT * FROM invitations WHERE token=? AND expires>?', (digest(token), time.time())).fetchone()
-            if not row:
-                raise LibraryError('邀请无效或已过期', 400)
-            c.execute('UPDATE users SET password=? WHERE id=?', (hashed,row['user']))
-            c.execute('DELETE FROM invitations WHERE user=?', (row['user'],))
-            c.execute('DELETE FROM sessions WHERE user=?', (row['user'],))
-            self.audit(c, row['user'], None, 'accept-invitation')
+            target = self.ordinary_user(c, uid)
+            c.execute('INSERT INTO deleted_users VALUES(?,?)', (uid, target['name']))
+            for row in c.execute('SELECT project FROM members WHERE user=? AND roles<>?', (uid, '')):
+                self.audit(c, actor['id'], row['project'], 'delete-user', uid)
+            c.execute('DELETE FROM sessions WHERE user=?', (uid,))
+            c.execute('DELETE FROM members WHERE user=?', (uid,))
+            c.execute('DELETE FROM users WHERE id=?', (uid,))
+            self.audit(c, actor['id'], None, 'delete-user', uid)
 
     def member(self, actor, project, uid, roles, version):
-        permissions = self.access(actor['id'], project)
-        if 'manage' not in permissions['roles']:
-            raise LibraryError('需要项目管理权限',403)
-        if not isinstance(roles,list) or set(roles)-{'manage','develop','review'}:
-            raise LibraryError('权限无效')
+        if not actor['admin']:
+            raise LibraryError('需要系统管理权限',403)
+        if isinstance(roles,list) and all(isinstance(role,str) and role in LEGACY for role in roles):
+            grants=set(roles)
+        else:
+            grants=self.validate_permissions(roles)
         with self.tx() as c:
-            current = c.execute('SELECT * FROM members WHERE project=? AND user=?',(project,uid)).fetchone()
-            if (current['version'] if current else 0) != version:
-                raise LibraryError('内容已更新',409)
             if not c.execute('SELECT 1 FROM users WHERE id=?',(uid,)).fetchone():
                 raise LibraryError('账号不存在',404)
-            c.execute('INSERT INTO members VALUES(?,?,?,1) ON CONFLICT(project,user) DO UPDATE SET roles=excluded.roles,version=members.version+1',(project,uid,','.join(sorted(set(roles)))))
-            self.audit(c,actor['id'],project,'membership',uid)
+            self.write_membership(c, actor, project, uid, grants, version)
+
+    def update_project_grants(self, actor, uid, entries):
+        if not actor['admin']:
+            raise LibraryError('需要系统管理权限', 403)
+        assignments = self.project_grants(entries, versioned=True)
+        with self.tx() as c:
+            self.ordinary_user(c, uid)
+            for project, (grants, version) in assignments.items():
+                self.write_membership(c, actor, project, uid, grants, version)
+
+    def write_membership(self, c, actor, project, uid, grants, version):
+        row = c.execute('SELECT name FROM projects WHERE id=?', (project,)).fetchone()
+        if not row:
+            raise LibraryError('项目不存在', 404)
+        current = c.execute('SELECT version FROM members WHERE project=? AND user=?', (project, uid)).fetchone()
+        if (current['version'] if current else 0) != version:
+            raise LibraryError(f'项目「{row["name"]}」的权限已更新，请关闭后刷新列表再试', 409)
+        serialized = ','.join(sorted(grants))
+        c.execute('INSERT INTO members VALUES(?,?,?,1) ON CONFLICT(project,user) DO UPDATE SET roles=excluded.roles,version=members.version+1',
+                  (project, uid, serialized))
+        self.audit(c, actor['id'], project, 'membership', uid, serialized)
 
     def disable(self, actor, uid, enabled):
         if not actor['admin']:
@@ -201,8 +327,8 @@ class TeamStore:
         with self.tx() as c:
             target=c.execute('SELECT * FROM users WHERE id=?',(uid,)).fetchone()
             if not target:raise LibraryError('账号不存在',404)
-            if not enabled and target['admin'] and target['enabled'] and target['password']!='unusable' and c.execute("SELECT count(*) FROM users WHERE admin=1 AND enabled=1 AND password LIKE '%:%'").fetchone()[0]<=1:
-                raise LibraryError('不能禁用最后一个管理员',409)
+            if not enabled and (target['admin'] or uid == 'local-development'):
+                raise LibraryError('不能禁用系统管理员账号', 409)
             c.execute('UPDATE users SET enabled=? WHERE id=?',(int(enabled),uid))
             c.execute('DELETE FROM sessions WHERE user=?',(uid,))
             self.audit(c,actor['id'],None,'enable' if enabled else 'disable',uid)

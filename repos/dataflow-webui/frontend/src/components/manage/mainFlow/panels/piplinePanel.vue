@@ -33,8 +33,10 @@ import { useDataflow } from '@/stores/dataflow'
 import { useTheme } from '@/stores/theme'
 
 import basePanel from '@/components/general/basePanel.vue'
+import { operationErrorMessage, requireProjectPermissions } from '@/components/manage/team/permissions'
 
 export default {
+    inject: { teamWorkspace: { default: null } },
     components: {
         basePanel
     },
@@ -98,8 +100,9 @@ export default {
             })
         },
         handleConfirm() {
+            if (!requireProjectPermissions(this, 'workflow.edit')) return
             if (this.addPanelMode === 'add') {
-                this.addPipeline()
+                return this.addPipeline()
             } else if (this.addPanelMode === 'rename') {
                 this.renamePipeline()
             } else if (this.addPanelMode === 'custom') {
@@ -107,7 +110,7 @@ export default {
             }
         },
         addPipeline() {
-            this.$api.pipelines
+            return this.$api.pipelines
                 .create_pipeline({
                     name: this.addName,
                     config: {
@@ -121,7 +124,12 @@ export default {
                         this.thisValue = false
                         this.addName = ''
                         this.getPipelines()
+                    } else {
+                        this.$barWarning(operationErrorMessage(res, '创建 Pipeline 失败'), {status: 'warning'})
                     }
+                })
+                .catch((error) => {
+                    this.$barWarning(operationErrorMessage(error, '创建 Pipeline 失败'), {status: 'warning'})
                 })
         },
         renamePipeline() {
@@ -140,13 +148,13 @@ export default {
                         this.addName = ''
                         this.getPipelines()
                     } else {
-                        this.$barWarning(res.message || this.local('Rename pipeline failed'), {
+                        this.$barWarning(operationErrorMessage(res, this.local('Rename pipeline failed')), {
                             status: 'warning'
                         })
                     }
                 })
                 .catch((err) => {
-                    this.$barWarning(err?.message || this.local('Rename pipeline failed'), {
+                    this.$barWarning(operationErrorMessage(err, this.local('Rename pipeline failed')), {
                         status: 'warning'
                     })
                 })

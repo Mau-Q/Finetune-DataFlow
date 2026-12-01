@@ -21,13 +21,17 @@
                             style="width: 120px;"></fv-combobox>
                     </template>
                 </fv-Collapse>
-                <fv-Collapse :theme="theme" class="serving-item" icon="FolderOpen" title="运行结果目录" :content="outputRoot || '读取中…'" :max-height="300">
+                <fv-Collapse :theme="theme" class="serving-item" icon="FolderOpen" title="运行结果目录"
+                    :content="canReadStorage ? savedOutputRoot || (storageError ? '读取失败' : '读取中…') : '权限不足'" :max-height="300">
                     <div class="result-storage-settings">
-                        <p>每次运行创建独立子目录，保留最终结果、中间文件与日志。运行前可临时更改位置。</p>
-                        <fv-button :theme="theme" icon="FolderOpen" :disabled="savingStorage" :border-radius="6" style="margin-bottom:8px" @click="chooseOutputRoot">选择文件夹</fv-button>
-                        <fv-text-box v-model="outputRoot" :theme="theme" aria-label="默认结果根目录" placeholder="输入本机绝对目录路径" :border-radius="6" style="width:100%;height:38px" />
+                        <p>每次运行在默认目录下创建独立子目录，保留结果、中间文件与日志。</p>
+                        <p v-if="!canManageStorage" role="status">修改默认目录需要「项目 · 管理结果存储」权限，请联系管理员授权。</p>
+                        <template v-else>
+                            <fv-button v-if="canChooseFolder" :theme="theme" icon="FolderOpen" :disabled="savingStorage" :border-radius="6" style="margin-bottom:8px" @click="chooseOutputRoot">选择文件夹</fv-button>
+                            <fv-text-box v-model="outputRoot" :theme="theme" aria-label="默认结果根目录" placeholder="输入服务器绝对目录路径" :border-radius="6" style="width:100%;height:38px" />
+                            <fv-button :theme="theme" :disabled="savingStorage || !outputRoot.trim()" :border-radius="6" style="margin-top:12px" @click="saveOutputRoot">{{ savingStorage ? '正在保存…' : '保存默认目录' }}</fv-button>
+                        </template>
                         <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p><p v-if="storageNotice" role="status">{{ storageNotice }}</p>
-                        <fv-button :theme="theme" :disabled="savingStorage || !outputRoot.trim()" :border-radius="6" style="margin-top:12px" @click="saveOutputRoot">{{ savingStorage ? '正在保存…' : '保存默认目录' }}</fv-button>
                     </div>
                 </fv-Collapse>
             </div>
@@ -39,11 +43,14 @@
 import { useUnsavedChanges, confirmDiscard } from '@/components/manage/forms/unsaved'
 import { mapState, mapActions } from 'pinia'
 import axios from 'axios'
+import { team } from '@/components/manage/team/client'
+import { operationErrorMessage } from '@/components/manage/team/permissions'
 import {publishChange,subscribeChanges} from '@/components/manage/forms/changes'
 import { useAppConfig } from '@/stores/appConfig'
 import { useTheme } from '@/stores/theme'
 
 export default {
+    inject: { teamWorkspace: { default: null } },
  setup(){useUnsavedChanges(vm=>vm.rootDirty,vm=>{vm.outputRoot=vm.savedOutputRoot})},
     name: 'DataflowSettings',
     data() {
@@ -73,6 +80,15 @@ export default {
         }
     },
     computed: {
+        canManageStorage() {
+            return !this.teamWorkspace || this.teamWorkspace.project.value?.permissions?.includes('project.storage')
+        },
+        canReadStorage() {
+            return this.canManageStorage || this.teamWorkspace?.project.value?.permissions?.includes('workflow.view')
+        },
+        canChooseFolder() {
+            return !this.teamWorkspace || team.development
+        },
         rootDirty(){return this.outputRoot!==this.savedOutputRoot},
         ...mapState(useAppConfig, ['local', 'language']),
         ...mapState(useTheme, ['theme', 'color', 'gradient']),
@@ -111,17 +127,19 @@ export default {
     methods: {
         async loadOutputRoot() {
             const version=++this.rootVersion
+            if (!this.canReadStorage) return
             try { const r = await axios.get('/api/v1/tasks/result-storage'); if (!r.data.success) throw new Error(r.data.message); if(version===this.rootVersion && !this.rootDirty){this.outputRoot = r.data.data.output_root;this.savedOutputRoot=this.outputRoot} }
-            catch(e) { if(version===this.rootVersion)this.storageError = e.message }
+            catch(e) { if(version===this.rootVersion)this.storageError = operationErrorMessage(e, '读取默认目录失败') }
         },
         async chooseOutputRoot() {
-            this.savingStorage=true;this.storageError='';try{const r=await axios.post('/api/v1/tasks/result-storage/choose');if(!r.data.success)throw new Error(r.data.message);if(!r.data.data.cancelled)this.outputRoot=r.data.data.output_root}catch(e){this.storageError=e.response?.data?.message||e.message}finally{this.savingStorage=false}
+            if (!this.canManageStorage || !this.canChooseFolder) return
+            this.savingStorage=true;this.storageError='';try{const r=await axios.post('/api/v1/tasks/result-storage/choose');if(!r.data.success)throw new Error(r.data.message);if(!r.data.data.cancelled)this.outputRoot=r.data.data.output_root}catch(e){this.storageError=operationErrorMessage(e, '选择文件夹失败')}finally{this.savingStorage=false}
         },
         async saveOutputRoot() {
-            if (this.savingStorage) return
+            if (this.savingStorage || !this.canManageStorage) return
             this.savingStorage = true; this.storageError = ''; this.storageNotice = ''
             try { const r = await axios.put('/api/v1/tasks/result-storage', {output_root:this.outputRoot}); if (!r.data.success) throw new Error(r.data.message); this.outputRoot = r.data.data.output_root;this.savedOutputRoot=this.outputRoot;publishChange('result-storage'); this.storageNotice = '默认结果目录已保存。' }
-            catch(e) { this.storageError = e.response?.data?.message || e.message }
+            catch(e) { this.storageError = operationErrorMessage(e, '保存默认目录失败') }
             finally { this.savingStorage = false }
         },
         ...mapActions(useAppConfig, ['reviseLanguage']),

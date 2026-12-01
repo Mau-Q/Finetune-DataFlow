@@ -1,14 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {operationErrorMessage, requireProjectPermissions} from '../../components/manage/team/permissions.js'
 const page=readFileSync(new URL('../../views/manage/dataflow/index.vue',import.meta.url),'utf8')
 const methods=page.slice(page.indexOf('        async openRunConfirm()'),page.indexOf('        showExecDetails('))
-const run=new Function(`return ({${methods}})`)()
+const run=new Function('requireProjectPermissions','operationErrorMessage',`return ({${methods}})`)(requireProjectPermissions,operationErrorMessage)
 function state(saved=true) {return {...run,preflightIssues:[],async inspectPreflight(){this.showPreflight=true},focusIssue(){},show:{runConfirm:false,pipelinePanel:false},lock:{running:true},runPreparing:false,pendingRun:false,isMM:false,saves:0,submits:[],async handleSaveClick(){this.saves++;if(!saved)this.show.pipelinePanel=true;return saved},async executePipeline(o){this.submits.push(o)},$barWarning(){},local:x=>x}}
 test('one Run confirmation saves once and submits chosen target once',async()=>{
  const s=state();await s.openRunConfirm();await s.openRunConfirm();assert.equal(s.saves,1);assert(s.show.runConfirm)
  const o={output_root:'/results',collection_target:{mode:'append',draft_id:'chosen'}}
  await s.handleRunClick(o);await s.handleRunClick(o);assert.deepEqual(s.submits,[o]);assert.equal(s.saves,1)
+})
+test('Save and Run rejects missing run permission before preflight and save', async () => {
+ const s = state()
+ const warnings = []
+ s.teamWorkspace = {project: {value: {permissions: ['workflow.edit']}}}
+ s.$barWarning = message => warnings.push(message)
+ await s.openRunConfirm()
+ assert.equal(s.showPreflight, undefined)
+ assert.equal(s.saves, 0)
+ assert.equal(s.show.runConfirm, false)
+ assert.match(warnings[0], /权限不足.*工作流 · 运行和停止/)
 })
 test('first template save continues without another Run click',async()=>{
  const s=state(false);await s.openRunConfirm();assert(s.pendingRun);assert(!s.show.runConfirm)
@@ -29,7 +41,14 @@ test('submission failure permits retry',async()=>{
 })
 const src=readFileSync(new URL('../../components/manage/mainFlow/panels/runConfirmPanel.vue',import.meta.url),'utf8')
 let prefs={},drafts=[]
-const panel=new Function('axios','BasePanel',`return ({${src.split('export default {')[1].split('</script>')[0]})`)({get:async url=>({data:{success:true,data:url.includes('collection-target')?prefs:drafts}})}, {})
+const panelRequests = []
+const panel = new Function('axios','BasePanel','team','operationErrorMessage',
+ `return ({${src.split('export default {')[1].split('</script>')[0]})`)({
+ get: async url => {
+  panelRequests.push(url)
+  return {data:{success:true,data:url.includes('collection-target')?prefs:drafts}}
+ }
+}, {}, {development:false}, operationErrorMessage)
 function panelState(){
  const s={...panel.data(),...panel.methods,modelValue:true,pipelineName:'Text DPO',contract:{modality:'text',training_type:'dpo'},events:[],async request(){return {output_root:'/results'}},$emit(...x){this.events.push(x)}}
  for(const [k,d] of Object.entries(panel.computed))Object.defineProperty(s,k,{get:()=>typeof d==='function'?d.call(s):d.get.call(s),set:v=>d.set?.call(s,v)})
@@ -52,6 +71,25 @@ test('blank name and missing append target cannot submit',async()=>{
 })
 test('new name persists on reopening',async()=>{
  drafts=[];prefs={'text:dpo':{mode:'new',name:'remembered'}};const s=panelState();await s.load();assert.equal(s.collectionName,'remembered')
+})
+test('workflow-only users skip draft listing and run after checking the default directory', async () => {
+ const s = panelState()
+ s.teamWorkspace = {project: {value: {permissions: ['workflow.edit', 'workflow.run']}}}
+ prefs = {'text:dpo': {mode: 'append', draft_id: 'dpo'}}
+ panelRequests.length = 0
+ await s.load()
+ assert.deepEqual(panelRequests, ['/api/v1/tasks/collection-target'])
+ assert.equal(s.collectionMode, 'new')
+ assert.equal(s.error, '')
+ assert.equal(s.canChangeOutputRoot, false)
+ s.request = async (...args) => {
+  assert.deepEqual(args, ['post', '/check', {}])
+  return {output_root: '/results'}
+ }
+ await s.confirm()
+ assert.deepEqual(s.events.at(-1), ['confirm', {
+  collection_target: {mode: 'new', name: 'Text DPO', draft_id: null}
+ }])
 })
 const canvas=readFileSync(new URL('../../components/manage/mainFlow/index.vue',import.meta.url),'utf8')
 const selection=canvas.slice(canvas.indexOf('const canvasFlow ='),canvas.indexOf('const isDragOver ='))

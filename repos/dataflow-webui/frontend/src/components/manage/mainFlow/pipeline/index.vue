@@ -109,9 +109,11 @@ import execLabel from '@/components/manage/mainFlow/pipeline/execLabel.vue'
 
 import pipelineIcon from '@/assets/flow/pipeline.svg'
 import { PLATFORM_PIPELINES } from '@/hooks/dataflow/platformEntries'
+import { operationErrorMessage, requireProjectPermissions } from '@/components/manage/team/permissions'
 
 export default {
     name: 'pipeline',
+    inject: { teamWorkspace: { default: null } },
     components: {
         timeRounder,
         pipelinePanel,
@@ -281,11 +283,12 @@ export default {
             }
         },
         delPipeline(item) {
-            if (!item) return
+            if (!item || !requireProjectPermissions(this, 'workflow.edit')) return
             this.$infoBox(this.local('Are you sure to delete this pipeline?'), {
                 status: 'error',
                 theme: this.theme,
                 confirm: () => {
+                    if (!requireProjectPermissions(this, 'workflow.edit')) return
                     this.$api.pipelines.delete_pipeline(item.id).then((res) => {
                         if (res.code === 200) {
                             if (item.id === this.thisPipeline?.id) {
@@ -293,9 +296,11 @@ export default {
                             }
                             this.getPipelineList()
                         } else
-                            this.$barWarning(res.msg || this.local('Delete pipeline failed'), {
+                            this.$barWarning(operationErrorMessage(res, this.local('Delete pipeline failed')), {
                                 status: 'warning'
                             })
+                    }).catch((error) => {
+                        this.$barWarning(operationErrorMessage(error, this.local('Delete pipeline failed')), {status: 'warning'})
                     })
                 }
             })
@@ -307,6 +312,7 @@ export default {
             this.$refs.rightMenu.rightClick($event, document.body)
         },
         openAddPanel() {
+            if (!requireProjectPermissions(this, 'workflow.edit')) return
             // Set the mode before opening the child panel. This avoids the
             // child seeing the previous mode during its modelValue watcher.
             this.addPanelMode = 'add'
@@ -315,6 +321,7 @@ export default {
             this.show.add = true
         },
         openRenamePanel() {
+            if (!requireProjectPermissions(this, 'workflow.edit')) return
             if (!this.currentContextItem || !this.currentContextItem.id) {
                 this.$barWarning(this.local('Please select a pipeline first'), {
                     status: 'warning'

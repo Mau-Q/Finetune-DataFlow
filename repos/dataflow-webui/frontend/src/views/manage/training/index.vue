@@ -336,10 +336,10 @@
                     </p>
                     <p>输入清单 SHA-256：{{ b.manifest_sha256 }}</p>
                     <a :href="'/api/v1/training/bundles/' + b.id + '/download'" download>下载 ZIP</a
-                    ><button :disabled="busy || !host" @click="startBundle(b)">
+                    ><button v-if="can('training.run')" :disabled="busy" @click="startBundle(b)">
                         在固定主机启动
                     </button>
-                    <p v-if="!host">未配置训练主机，启动不可用。</p>
+                    <p v-if="can('training.host') && !host">未配置训练主机，启动不可用。</p>
                     <details>
                         <summary>文件与引用清单</summary>
                         <pre>{{ b.manifest }}</pre>
@@ -384,7 +384,7 @@
         <section>
             <h2>固定训练主机</h2>
             <p>复用系统 SSH config 和 known_hosts；不在页面接收私钥。真实 SSH/GPU 验收尚未进行。</p>
-            <p v-if="!host">尚未配置主机；保存方案与导出可用，启动不可用。</p>
+            <p v-if="can('training.host') && !host">尚未配置主机；保存方案与导出可用，启动不可用。</p>
             <details>
                 <summary>主机设置</summary>
                 <div class="grid">
@@ -399,8 +399,8 @@
                         }}<native-text v-model="hostForm[k]" :theme="theme" :label="'主机 ' + k"
                     /></label>
                 </div>
-                <button :disabled="busy" @click="saveHost">保存固定主机</button
-                ><button :disabled="busy || !host" @click="probeHost">只读检查环境</button>
+                <button v-if="can('training.host')" :disabled="busy" @click="saveHost">保存固定主机</button
+                ><button v-if="can('training.host')" :disabled="busy || !host" @click="probeHost">只读检查环境</button>
                 <pre v-if="hostProbe">{{ hostProbe }}</pre>
             </details>
             <article v-for="c in controls" :key="c.id">
@@ -410,12 +410,12 @@
                 <div class="actions">
                     <button :disabled="busy" @click="control(c, 'sync')">同步状态与结果</button
                     ><button
-                        :disabled="busy || ['completed', 'failed', 'stopped'].includes(c.phase)"
+                        v-if="can('training.stop')" :disabled="busy || ['completed', 'failed', 'stopped'].includes(c.phase)"
                         @click="control(c, 'stop')"
                     >
                         核验身份并停止</button
                     ><button
-                        :disabled="busy || !['completed', 'failed', 'stopped'].includes(c.phase)"
+                        v-if="can('training.run')" :disabled="busy || !['completed', 'failed', 'stopped'].includes(c.phase)"
                         @click="rerun(c)"
                     >
                         从头重跑（新 attempt）
@@ -559,6 +559,7 @@ const empty = () => ({
 })
 export default {
     name: 'ModelTraining',
+    inject: { teamWorkspace: { default: null } },
     components: { NativeText, NativeSelect, ParameterFields, MetricChart, LegoStages },
     setup() {
         useUnsavedChanges(
@@ -688,6 +689,9 @@ export default {
         clearInterval(this.pollTimer)
     },
     methods: {
+        can(permission) {
+            return !this.teamWorkspace || this.teamWorkspace.project.value?.permissions?.includes(permission)
+        },
         startPolling() {
             if (!this.pollTimer) this.pollTimer = setInterval(() => this.pollControls(), 5000)
         },
@@ -893,7 +897,7 @@ export default {
                         '/runs',
                         '/host',
                         '/controls'
-                    ].map((p) => this.request('get', p))
+                    ].map((p) => p === '/host' && !this.can('training.host') ? null : this.request('get', p))
                 )
                 this.components = catalog.components
                 if (this.host) this.hostForm = { ...this.host.config }

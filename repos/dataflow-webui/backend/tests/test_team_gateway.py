@@ -32,8 +32,8 @@ def test_gateway_isolation_revocation_and_versions(tmp_path):
     with TestClient(app) as owner, TestClient(app) as reader, TestClient(app) as other:
         assert owner.get('/api/v1/library/drafts').status_code==401
         a=login(owner)
-        inv=s.invite(a,'reader');s.accept(inv['invitation'],PASS);s.member(a,'default',inv['user_id'],['review'],0)
-        inv2=s.invite(a,'other');s.accept(inv2['invitation'],PASS)
+        inv=s.create_user(a,'reader',PASS);s.member(a,'default',inv['user_id'],['review'],0)
+        inv2=s.create_user(a,'other',PASS)
         p=owner.post('/team/projects',json={'name':'Second'}).json()['id']
         s.member(a,p,inv2['user_id'],['develop'],0)
         login(reader,'reader');login(other,'other')
@@ -73,6 +73,235 @@ def test_csrf_origin_and_login_rate_limit(tmp_path):
         assert client.post('/team/login',json={'name':'bad','password':'wrong'},headers={'Origin':'http://testserver'}).status_code==429
 
 
+def test_created_user_gets_only_granted_project_permissions(tmp_path):
+    app = create_gateway(tmp_path/'state', FakeWorkers(), secure=False)
+    app.state.store.initialize('owner', PASS, tmp_path/'legacy')
+    with TestClient(app) as owner, TestClient(app) as member:
+        login(owner)
+        grants = ['datasets.view', 'reviews.participate']
+        created = owner.post('/team/users', json={'name': 'member', 'password': PASS, 'project_grants': [
+            {'project': 'default', 'permissions': grants},
+        ]})
+        assert created.status_code == 201, created.text
+        account_record = created.json()
+        account = login(member,'member')
+        assert account['admin'] == 0
+        assert set(account['projects'][0]['permissions']) == set(grants)
+        member.headers['X-Project-ID'] = 'default'
+        assert member.get('/api/v1/library/drafts').status_code == 200
+        assert member.post('/api/v1/team-data/reviews/b/claim',json={'count':1}).status_code == 200
+        assert member.post('/api/v1/generation/drafts/d/publish',json={}).status_code == 403
+        assert member.get('/api/v1/generation/releases/r/download').status_code == 403
+        assert member.get('/api/v1/serving/').status_code == 403
+        path = '/team/projects/default/members/'+account_record['user_id']
+        assert member.put(path,json={'permissions':['datasets.publish'],'version':1}).status_code == 403
+        assert owner.put(path,json={'permissions':['sources.view'],'version':1}).status_code == 200
+        assert member.get('/api/v1/library/drafts').status_code == 403
+        assert member.get('/api/v1/datasets/').status_code == 200
+        assert member.post('/api/v1/team-data/reviews/b/claim',json={'count':1}).status_code == 403
+
+
+def test_create_user_and_update_multiple_projects_atomically(tmp_path):
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    app.state.store.initialize('owner', PASS, tmp_path / 'legacy')
+    with TestClient(app) as owner, TestClient(app) as member:
+        login(owner)
+        second = owner.post('/team/projects', json={'name': '第二个项目'}).json()['id']
+        initial = [
+            {'project': 'default', 'permissions': ['reviews.participate']},
+            {'project': second, 'permissions': ['datasets.view']},
+        ]
+        create_path = '/team/users'
+        assert owner.post(create_path, json={'name': 'reviewer', 'password': PASS, 'admin': True}).status_code == 400
+        assert owner.post(create_path, json={'name': 'reviewer', 'password': PASS, 'project_grants': initial + [
+            {'project': 'missing', 'permissions': ['datasets.view']},
+        ]}).status_code == 404
+        created = owner.post(create_path, json={'name': 'reviewer', 'password': PASS, 'project_grants': initial})
+        assert created.status_code == 201, created.text
+        result = created.json()
+        account = login(member, 'reviewer')
+        assert {p['id']: p['permissions'] for p in account['projects']} == {
+            entry['project']: entry['permissions'] for entry in initial
+        }
+        path = f"/team/users/{result['user_id']}/project-grants"
+        changes = [
+            {'project': 'default', 'permissions': [], 'version': 1},
+            {'project': second, 'permissions': ['sources.view'], 'version': 1},
+        ]
+        assert member.put(path, json={'project_grants': changes}).status_code == 403
+        stale = [changes[0], {**changes[1], 'version': 0}]
+        assert owner.put(path, json={'project_grants': stale}).status_code == 409
+        assert len(member.get('/team/me').json()['projects']) == 2
+        assert owner.put(path, json={'project_grants': changes}).status_code == 200
+        remaining = member.get('/team/me').json()['projects']
+        assert [(p['id'], p['permissions']) for p in remaining] == [(second, ['sources.view'])]
+
+
+def test_admin_can_reset_and_delete_member_without_losing_history(tmp_path):
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    owner_id = app.state.store.initialize('owner', PASS, tmp_path / 'workspace')
+    replacement_password = 'replacement-password-123'
+    with TestClient(app) as owner, TestClient(app) as member:
+        login(owner)
+        payload = {'name': 'member', 'password': PASS, 'project_grants': [
+            {'project': 'default', 'permissions': ['reviews.participate']},
+        ]}
+        created = owner.post('/team/users', json=payload)
+        uid = created.json()['user_id']
+        assert created.status_code == 201
+        assert set(created.json()) == {'user_id', 'name'}
+        login(member, 'member')
+        path = f'/team/users/{uid}'
+        assert member.delete(path).status_code == 403
+        assert member.post('/team/users', json={**payload, 'name': 'another'}).status_code == 403
+        assert owner.delete(f'/team/users/{owner_id}').status_code == 409
+        assert owner.delete(path, headers={'X-CSRF-Token': 'wrong'}).status_code == 403
+        reset = owner.put(path + '/password', json={'password': replacement_password})
+        assert reset.status_code == 200
+        assert member.get('/team/me').status_code == 401
+        assert member.post('/team/login', json={'name': 'member', 'password': PASS}).status_code == 401
+        logged_in = member.post('/team/login', json={'name': 'member', 'password': replacement_password})
+        assert logged_in.status_code == 200
+        assert member.get('/team/me').json()['projects'][0]['permissions'] == ['reviews.participate']
+
+        assert owner.delete(path).status_code == 200
+        assert member.get('/team/me').status_code == 401
+        assert member.post('/team/login', json={'name': 'member', 'password': replacement_password}).status_code == 401
+        assert uid not in {row['id'] for row in owner.get('/team/users').json()}
+        assert uid not in {row['id'] for row in owner.get('/team/projects/default/reviewers').json()}
+        recreated = owner.post('/team/users', json={**payload, 'project_grants': []})
+        assert recreated.status_code == 201
+        assert recreated.json()['user_id'] != uid
+        history = owner.get('/team/audit?project=default').json()
+        assert any(row['action'] == 'delete-user' and row['object'] == uid and row['object_name'] == 'member'
+                   for row in history)
+        assert any(row['action'] == 'membership' and row['object'] == uid for row in history)
+
+
+def test_legacy_serving_ownership_and_explicit_model_grants(tmp_path):
+    import json
+
+    workspace = tmp_path / 'workspace'
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    store = app.state.store
+    store.initialize('owner', PASS, workspace)
+    with TestClient(app) as owner, TestClient(app) as member:
+        actor = login(owner)
+        uid = store.create_user(actor, 'developer', PASS)['user_id']
+        store.member(actor, 'default', uid, ['develop'], 0)
+        login(member, 'developer')
+        member.headers.update({'X-Project-ID': 'default', 'If-Match': '0'})
+        registry = workspace / 'data' / 'serving_registry.yaml'
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        personal = [{'name': 'execution_location', 'value': 'personal'}]
+        registry.write_text(json.dumps({
+            'mine': {'owner': uid, 'params': personal},
+            'other': {'owner': actor['id'], 'params': personal},
+            'shared': {'params': []},
+        }), encoding='utf-8')
+
+        serving = '/api/v1/serving'
+        assert member.post(serving + '/shared/test', json={}).status_code == 403
+        assert member.put(serving + '/other', json={}).status_code == 403
+        tested = member.post(serving + '/mine/test', json={})
+        assert tested.status_code == 200, tested.text
+        member.headers['If-Match'] = tested.headers['X-Resource-Version']
+
+        store.member(actor, 'default', uid, ['models.call'], 1)
+        assert member.put(serving + '/shared', json={}).status_code == 403
+        assert member.post(serving + '/other/test', json={}).status_code == 403
+        assert member.post(serving + '/shared/test', json={}).status_code == 200
+
+
+def test_visualization_and_storage_grants_work_independently(tmp_path):
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    store = app.state.store
+    store.initialize('owner', PASS, tmp_path / 'workspace')
+    storage = '/api/v1/tasks/result-storage'
+    visual = '/api/v1/visualization'
+    with TestClient(app) as owner, TestClient(app) as member:
+        actor = login(owner)
+        account = store.create_user(actor, 'limited', PASS)
+        uid = account['user_id']
+        login(member, 'limited')
+        member.headers.update({'X-Project-ID': 'default', 'If-Match': '0'})
+
+        store.member(actor, 'default', uid, ['visualization.view'], 0)
+        for endpoint in ('datasets', 'analysis', 'sources/source/preview', 'drafts/draft/preview'):
+            assert member.get(f'{visual}/{endpoint}').status_code == 200
+        for endpoint in ('datasets/', 'library/drafts', 'pipelines/', 'tasks/execution/task/log'):
+            assert member.get(f'/api/v1/{endpoint}').status_code == 403
+        assert member.get(storage).status_code == 403
+
+        store.member(actor, 'default', uid, ['project.storage'], 1)
+        assert member.get(storage).status_code == 200
+        assert member.get(f'{visual}/datasets').status_code == 403
+        root = str(tmp_path / 'workspace' / 'results')
+        saved = member.put(storage, json={'output_root': root})
+        assert saved.status_code == 200, saved.text
+        member.headers['If-Match'] = saved.headers['X-Resource-Version']
+
+        store.member(actor, 'default', uid, ['workflow.edit', 'workflow.run'], 2)
+        assert member.get(storage).status_code == 200
+        assert member.get('/api/v1/library/drafts?visible_only=true').status_code == 403
+        assert member.put(storage, json={'output_root': root}).status_code == 403
+        assert member.post(storage + '/check', json={'output_root': root}).status_code == 403
+        checked = member.post(storage + '/check', json={})
+        assert checked.status_code == 200, checked.text
+        member.headers['If-Match'] = checked.headers['X-Resource-Version']
+        submitted = member.post('/api/v1/tasks/execute-async?pipeline_id=fixture', json={
+            'collection_target': {'mode': 'new', 'name': 'New output'},
+        })
+        assert submitted.status_code == 200, submitted.text
+
+
+def test_permission_template_lifecycle(tmp_path):
+    state = tmp_path / 'state'
+    app = create_gateway(state, FakeWorkers(), secure=False)
+    app.state.store.initialize('owner', PASS, tmp_path / 'legacy')
+    catalog_path = '/team/permissions'
+    template_path = catalog_path + '/templates'
+    grants = ['reviews.participate']
+    custom = {'name': '论文评测', 'permissions': grants}
+    with TestClient(app) as owner, TestClient(app) as member:
+        login(owner)
+        catalog = owner.get(catalog_path).json()
+        default = next(entry for entry in catalog['template_entries'] if entry['name'] == '仅评测')
+        assert catalog['templates']['仅评测'] == grants
+        created = owner.post('/team/users', json={'name': 'reviewer', 'password': PASS, 'project_grants': [
+            {'project': 'default', 'permissions': grants},
+        ]})
+        assert created.status_code == 201
+        login(member, 'reviewer')
+        assert member.get(catalog_path).status_code == 403
+        assert member.post(template_path, json=custom).status_code == 403
+        assert owner.post(template_path, json=custom, headers={'X-CSRF-Token': 'wrong'}).status_code == 403
+        assert owner.post(template_path, json={**custom, 'permissions': ['invalid']}).status_code == 400
+
+        created = owner.post(template_path, json=custom)
+        assert created.status_code == 200, created.text
+        assert created.json()['templates']['论文评测'] == grants
+        assert owner.post(template_path, json=custom).status_code == 409
+        entry = next(entry for entry in created.json()['template_entries'] if entry['name'] == '论文评测')
+        entry_path = f"{template_path}/{entry['id']}"
+        updated = {'name': '来源查看', 'permissions': ['sources.view'], 'version': entry['version']}
+        assert member.put(entry_path, json=updated).status_code == 403
+        assert member.delete(entry_path, params={'version': entry['version']}).status_code == 403
+        result = owner.put(entry_path, json=updated)
+        assert result.status_code == 200, result.text
+        assert result.json()['templates']['来源查看'] == ['sources.view']
+        assert '论文评测' not in result.json()['templates']
+        assert owner.delete(entry_path, params={'version': entry['version']}).status_code == 409
+        assert owner.delete(entry_path, params={'version': entry['version'] + 1}).status_code == 200
+        assert owner.delete(f"{template_path}/{default['id']}", params={'version': default['version']}).status_code == 200
+        assert member.get('/team/me').json()['projects'][0]['permissions'] == grants
+
+    restarted = create_gateway(state, FakeWorkers(), secure=False)
+    with TestClient(restarted) as owner:
+        login(owner)
+        assert set(owner.get(catalog_path).json()['templates']) == {'只读', '数据开发'}
+
+
 def test_review_context_can_be_framed_only_on_same_origin(tmp_path):
     app=create_gateway(tmp_path/'state',FakeWorkers(),secure=False)
     app.state.store.initialize('owner',PASS,tmp_path/'legacy')
@@ -91,9 +320,8 @@ def test_review_delete_route_requires_develop_permission(tmp_path):
     store.initialize('owner',PASS,tmp_path/'legacy')
     with TestClient(app) as owner, TestClient(app) as reviewer:
         account=login(owner)
-        invitation=store.invite(account,'reviewer')
-        store.accept(invitation['invitation'],PASS)
-        store.member(account,'default',invitation['user_id'],['review'],0)
+        reviewer_record=store.create_user(account,'reviewer',PASS)
+        store.member(account,'default',reviewer_record['user_id'],['review'],0)
         login(reviewer,'reviewer')
         owner.headers['X-Project-ID']='default'
         reviewer.headers['X-Project-ID']='default'

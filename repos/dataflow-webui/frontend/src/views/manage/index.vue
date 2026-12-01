@@ -16,6 +16,7 @@
                 class="navigation-view"
                 :show-back="false"
                 :show-search="false"
+                :show-setting="!teamEnabled"
                 :setting-title="local('设置')"
                 @item-click="handleItemClick"
                 @setting-click="handleSettingClick"
@@ -33,7 +34,7 @@
                         :class="{
                             collapse: !isExpand,
                             'nav-group': x.item.type === 'header',
-                            'is-active': x.item.type !== 'header' && (teamWorkspace?.active.value ? x.item.key === 'team-workspace' : currentNav.key === x.item.key)
+                            'is-active': x.item.type !== 'header' && (teamWorkspace?.active.value ? x.item.key === 'team-workspace' : !systemPage && currentNav.key === x.item.key)
                         }"
                         :title="x.valueTrigger(x.item.name)"
                     >
@@ -54,6 +55,20 @@
                     </div>
                 </template>
             </fv-navigation-view>
+            <nav v-if="teamWorkspace && teamEnabled" class="sidebar-system" aria-label="系统功能">
+                <button type="button" class="system-link" :class="{ 'is-active': systemPage === 'members' }"
+                    :title="teamNavLabel" :aria-label="teamNavLabel" :aria-current="systemPage === 'members' ? 'page' : undefined"
+                    @click="openTeamManagement">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21v-2a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM19 13v8m-4-4h8" /></svg>
+                    <span v-if="isExpand">{{ teamNavLabel }}</span>
+                </button>
+                <button type="button" class="system-link" :class="{ 'is-active': systemPage === 'settings' }"
+                    :title="local('设置')" :aria-label="local('设置')" :aria-current="systemPage === 'settings' ? 'page' : undefined"
+                    @click="handleSettingClick">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.1 13.9l1.4 1.1-1.6 2.8-1.7-.7-1.6.9-.3 1.8h-3.2l-.3-1.8-1.6-.9-1.7.7-1.6-2.8 1.4-1.1v-1.8L6.9 11l1.6-2.8 1.7.7 1.6-.9.3-1.8h3.2l.3 1.8 1.6.9 1.7-.7 1.6 2.8-1.4 1.1z" transform="translate(-1.7 -1)" /></svg>
+                    <span v-if="isExpand">{{ local('设置') }}</span>
+                </button>
+            </nav>
             <div v-if="teamWorkspace && teamEnabled" class="sidebar-account" :class="{ compact: !isExpand }">
                 <span v-if="isExpand" class="sidebar-account-name">{{ teamWorkspace.user.value.name }}</span>
                 <button type="button" title="退出登录" aria-label="退出登录" @click="teamWorkspace.logout">
@@ -67,14 +82,14 @@
                     :user="teamWorkspace.user.value"
                     :project="teamWorkspace.project.value"
                     :selection="teamWorkspace.selection.value"
-                    @refresh="teamWorkspace.refresh"
                 />
             </div>
-            <router-view v-else v-slot="{ Component }">
+            <router-view v-else-if="routeAllowed" v-slot="{ Component }">
                 <KeepAlive>
                     <component :is="Component" />
                 </KeepAlive>
             </router-view>
+            <p v-else class="team-workspace-content" role="status">请选择侧边栏中已授权的功能。</p>
         </div>
     </div>
 </template>
@@ -87,6 +102,7 @@ import { useTheme } from '@/stores/theme'
 import logo from '@/assets/logo/logo.png'
 import TeamWorkspace from '@/components/manage/team/TeamWorkspace.vue'
 import { team } from '@/components/manage/team/client'
+import { canManageTeam, canOpenModule, hasWorkspace, teamManagementRoute } from '@/components/manage/team/permissions'
 
 export default {
     name: 'ManageShell',
@@ -169,17 +185,31 @@ export default {
     },
     computed: {
         teamEnabled() { return team.enabled },
+        teamNavLabel() {
+            return canManageTeam(this.teamWorkspace?.user.value, this.teamWorkspace?.project.value) ? '成员与权限' : '我的账号'
+        },
+        systemPage() {
+            if (this.teamWorkspace?.active.value) return ''
+            const path = this.$route.path.replace(/\/$/, '')
+            if (path === teamManagementRoute) return 'members'
+            return path === '/m/settings' ? 'settings' : ''
+        },
+        routeAllowed() {
+            if (this.$route.path.replace(/\/$/, '') === teamManagementRoute) return Boolean(this.teamWorkspace)
+            return !this.teamEnabled || canOpenModule(this.$route.path, this.teamWorkspace?.project.value)
+        },
         navigationOptions() {
             if (!team.enabled) return this.navList
-            const items = [...this.navList]
+            const project = this.teamWorkspace?.project.value
+            const items = this.navList.filter(item => item.type === 'header' || canOpenModule(item.route, project))
             const index = items.findIndex(item => item.key === 'resources-heading')
-            items.splice(index, 0, {
+            if (hasWorkspace(project)) items.splice(index, 0, {
                 key: 'team-workspace',
                 name: () => this.local('协作与人工评测'),
                 svg: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
                 workspace: true
             })
-            return items
+            return items.filter((item, i) => item.type !== 'header' || (items[i + 1] && items[i + 1].type !== 'header'))
         },
         ...mapState(useAppConfig, ['local']),
         ...mapState(useTheme, ['color', 'gradient', 'theme'])
@@ -204,7 +234,7 @@ export default {
         },
         routeFormat() {
             let path = this.$route.path
-            for (let item of this.navList) {
+            for (let item of this.navigationOptions) {
                 if (!item.route || item.type === 'header') continue
                 let targetPath = item.route
                 if (path.replace(/\/$/, '') === targetPath.replace(/\/$/, '')) {
@@ -216,6 +246,9 @@ export default {
         handleSettingClick() {
             if (this.teamWorkspace && !this.teamWorkspace.show(false)) return
             this.$Go('/m/settings')
+        },
+        openTeamManagement() {
+            if (this.teamWorkspace.show(false)) this.$Go(teamManagementRoute)
         }
     }
 }
@@ -250,6 +283,26 @@ export default {
         button:hover { color: #535fd6; background: #ebeefd; }
         svg { width: 17px; height: 17px; }
         &.compact { padding: 10px 8px; justify-content: center; }
+    }
+    .sidebar-system {
+        display: grid;
+        gap: 4px;
+        padding: 8px 8px 10px;
+        flex-shrink: 0;
+        border-top: 1px solid var(--team-border);
+        .system-link {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            min-height: 36px;
+            padding: 7px 8px;
+            text-align: left;
+            border-color: transparent;
+            background: transparent;
+            svg { width: 17px; height: 17px; flex-shrink: 0; }
+            &.is-active { color: var(--team-accent); background: color-mix(in srgb, var(--team-accent) 10%, transparent); }
+        }
     }
     &.dark .sidebar-account { border-color: #394052; color: #a0abc2; button:hover { background: #323c61; color: #b7c0ff; } }
 

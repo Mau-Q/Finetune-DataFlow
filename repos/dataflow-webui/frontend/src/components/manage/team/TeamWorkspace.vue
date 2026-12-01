@@ -188,7 +188,7 @@
                 ><div class="tools">
                     <button @click="leaveBatch">← 批次列表</button><strong>{{ batch.name }}</strong
                     ><span>{{ batch.sampled ? '结论仅覆盖抽中样本' : '全量批次' }}</span
-                    ><button v-if="canDevelop" @click="derive">整理通过样本</button
+                    ><button v-if="canDevelop && can('datasets.edit')" @click="derive">整理通过样本</button
                     ><button v-if="canDevelop && batch.status !== 'closed'" @click="closeBatch">
                         关闭批次
                     </button>
@@ -253,6 +253,13 @@
                                 @click="actItem('release', { reason: '本人释放' })"
                             >
                                 释放</button
+                            ><button
+                                v-if="canDevelop && !owned && item.status === 'claimed' && batch.status === 'in_progress'"
+                                :disabled="busy"
+                                @click="releaseClaim"
+                            >
+                                释放领取
+                            </button
                             ><button
                                 v-if="canDevelop && item.status === 'submitted'"
                                 @click="reopen"
@@ -340,7 +347,7 @@
                                         >评语<textarea v-model="comment" rows="3" />
                                     </label>
                                 </div>
-                                <details>
+                                <details v-if="can('datasets.edit')">
                                     <summary>修改并通过</summary>
                                     <label>修订内容<textarea v-model="revised" rows="8" /></label
                                     ><label>修改原因<input v-model="reason" /></label
@@ -384,7 +391,7 @@
                 <h2>创建导出快照</h2>
                 <form class="grid" @submit.prevent="createExport">
                     <label
-                        >来源<select v-model="exportForm.source">
+                        v-if="!exportForm.format.startsWith('review_')">来源<select v-model="exportForm.source">
                             <option value="">请选择</option>
                             <option v-for="c in choices" :key="c.id" :value="c.id">
                                 {{ c.label }}
@@ -399,7 +406,7 @@
                         </select></label
                     ><label
                         >格式<select v-model="exportForm.format">
-                            <option v-for="(name, k) in formats" :key="k" :value="k">
+                            <option v-for="(name, k) in exportFormats" :key="k" :value="k">
                                 {{ name }}
                             </option>
                         </select></label
@@ -491,111 +498,6 @@
                 </p>
             </div></template
         >
-        <template v-if="tab === 'admin'"
-            ><div class="grid">
-                <section v-if="user.admin" class="card">
-                    <h2>账号与邀请</h2>
-                    <form @submit.prevent="invite">
-                        <label>账号名称<input v-model="accountName" required /></label
-                        ><button>生成一次性邀请</button>
-                    </form>
-                    <p v-if="inviteToken" class="feedback">
-                        一次性邀请码（1 小时有效，请手动交付）：<code>{{ inviteToken }}</code>
-                    </p>
-                    <table>
-                        <tbody>
-                            <tr v-for="u in users" :key="u.id">
-                                <td>
-                                    {{ u.name }}<small>{{ u.id }}</small>
-                                </td>
-                                <td>{{ u.enabled ? '可用' : '禁用' }}</td>
-                                <td>
-                                    <button @click="toggleUser(u)">
-                                        {{ u.enabled ? '禁用' : '启用' }}</button
-                                    ><button @click="resetUser(u)">重置</button>
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </section>
-                <section v-if="user.admin" class="card">
-                    <h2>新建项目</h2>
-                    <form @submit.prevent="newProject">
-                        <label>项目名称<input v-model="projectName" required /></label
-                        ><button>创建项目</button>
-                    </form>
-                <details><summary>系统管理范围内的项目</summary><p class="muted">跨项目管理需要显式进入，并记录审计。</p><p v-for="p in allProjects" :key="p.id">{{ p.name }} <button @click="adminEnter(p.id)">以管理员身份进入</button></p></details></section>
-                <section v-if="project && roles.includes('manage')" class="card">
-                    <h2>项目成员</h2>
-                    <table>
-                        <tbody>
-                            <tr v-for="m in members" :key="m.user">
-                                <td>
-                                    {{ m.name }}<small>{{ m.user }}</small>
-                                </td>
-                                <td>{{ m.roles.join(' · ') }}</td>
-                                <td>
-                                    <button
-                                        @click="
-                                            memberForm = {
-                                                user: m.user,
-                                                roles: [...m.roles],
-                                                version: m.version
-                                            }
-                                        "
-                                    >
-                                        编辑
-                                    </button>
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    <form @submit.prevent="saveMember">
-                        <label>账号 ID<input v-model="memberForm.user" required /></label
-                        ><label
-                            >权限<select v-model="memberForm.roles" multiple>
-                                <option value="manage">项目管理</option>
-                                <option value="develop">项目开发</option>
-                                <option value="review">项目评测</option>
-                            </select></label
-                        ><button>保存权限</button>
-                    </form>
-                </section>
-                <section class="card">
-                    <h2>修改我的密码</h2>
-                    <form @submit.prevent="changePassword">
-                        <label
-                            >当前密码<input
-                                v-model="currentPassword"
-                                type="password"
-                                autocomplete="current-password"
-                                required /></label
-                        ><label
-                            >新密码<input
-                                v-model="newPassword"
-                                type="password"
-                                autocomplete="new-password"
-                                minlength="12"
-                                required /></label
-                        ><button>保存并重新登录</button>
-                    </form>
-                </section>
-            </div>
-            <details v-if="audit.length" class="card">
-                <summary>关键操作记录</summary>
-                <table>
-                    <tbody>
-                        <tr v-for="a in audit" :key="a.id">
-                            <td>{{ date(a.time * 1000) }}</td>
-                            <td>{{ a.actor }}</td>
-                            <td>{{ a.action }}</td>
-                            <td>{{ a.object }}</td>
-                            <td>{{ a.result }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </details></template
-        >
     </section>
 </template>
 <script setup>
@@ -603,24 +505,21 @@ import {readWorkspaceState,writeWorkspaceState} from '@/hooks/dataflow/workspace
 import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from './client'
-const props = defineProps(['user', 'project', 'selection']),
-    emit = defineEmits(['refresh'])
+const props = defineProps(['user', 'project', 'selection'])
 const teamWorkspace = inject('teamWorkspace', null)
 const router = useRouter()
-const roles = computed(() => props.project?.roles || []),
-    canDevelop = computed(() => roles.value.some((r) => ['manage', 'develop'].includes(r))),
-    canReview = computed(() => roles.value.includes('review'))
+const can = permission => props.project?.permissions?.includes(permission) ?? false
+const canDevelop = computed(() => can('reviews.manage')),
+    canReview = computed(() => can('reviews.participate'))
 const titles = {
         sources: '来源与生成情况',
         reviews: '人工评测',
-        exports: '数据导出',
-        admin: '团队设置'
+        exports: '数据导出'
     },
     subtitles = {
         sources: '从原始输入追溯生成任务、样本和发布成果。',
         reviews: '对照来源检查固定样本，保存评分、评语与修订。',
-        exports: '选择草稿或发布版本，检查格式并下载固定内容。',
-        admin: '管理账号、项目和成员权限。'
+        exports: '选择草稿或发布版本，检查格式并下载固定内容。'
     },
     formats = {
         jsonl: '原始 JSONL',
@@ -639,12 +538,13 @@ const titles = {
         unknown_source: '来源待确认'
     }
 const tabs = computed(() => [
-    ...(canDevelop.value ? ['sources'] : []),
-    'reviews',
-    ...(canDevelop.value ? ['exports'] : []),
-    'admin'
+    ...(can('lineage.view') ? ['sources'] : []),
+    ...(canDevelop.value || canReview.value ? ['reviews'] : []),
+    ...(can('datasets.export') || can('reviews.export') ? ['exports'] : [])
 ])
-const tab = ref(canDevelop.value ? 'sources' : 'reviews'),
+const exportFormats = computed(() => Object.fromEntries(Object.entries(formats).filter(([key]) =>
+    can(key.startsWith('review_') ? 'reviews.export' : 'datasets.export'))))
+const tab = ref(tabs.value[0]),
     busy = ref(false),
     error = ref(''),
     notice = ref(''),
@@ -666,17 +566,7 @@ const tab = ref(canDevelop.value ? 'sources' : 'reviews'),
     revised = ref(''),
     reason = ref(''),
     baseline = ref(''),
-    users = ref([]),
-    members = ref([]),
-    audit = ref([]),
-    accountName = ref(''),
-    projectName = ref(''),
-    inviteToken = ref(''),
-    currentPassword = ref(''),
-    newPassword = ref(''),
-    memberForm = ref({ user: '', roles: [], version: 0 })
-const allProjects=ref([])
-const claimCount=ref(20)
+    claimCount = ref(20)
 const eligibleReviewers=ref([]), selectedReviewers=ref([props.user.id])
 const templateJson = ref(
         JSON.stringify(
@@ -801,7 +691,9 @@ async function loadSources() {
     )
 }
 async function loadChoices() {
-    eligibleReviewers.value=await request(`/team/projects/${props.project.id}/reviewers`)
+    if (tab.value === 'reviews') {
+        eligibleReviewers.value = await request(`/team/projects/${props.project.id}/reviewers`)
+    }
     drafts.value = await request('/api/v1/library/drafts')
     releases.value = (
         await Promise.all(
@@ -811,22 +703,15 @@ async function loadChoices() {
 }
 async function refresh() {
     await action(async () => {
-        if (!props.project) tab.value = 'admin'
-        else {
+        if (!tabs.value.includes(tab.value)) tab.value = tabs.value[0]
+        if (tab.value === 'reviews' || (tab.value === 'exports' && (can('reviews.export') || canDevelop.value || canReview.value))) {
             batches.value = await request('/api/v1/team-data/reviews')
-            if (canDevelop.value) {
-                if (tab.value === 'sources') await loadSources()
-                if (['reviews', 'exports'].includes(tab.value)) await loadChoices()
-                if (tab.value === 'exports')
-                    exports.value = await request('/api/v1/team-data/exports')
-            }
         }
-        if (tab.value === 'admin') {
-            if (props.user.admin){users.value = await request('/team/users');allProjects.value=await request('/team/admin/projects')}
-            if (props.project && roles.value.includes('manage')) {
-                members.value = await request(`/team/projects/${props.project.id}/members`)
-                audit.value = await request(`/team/audit?project=${props.project.id}`)
-            }
+        if (tab.value === 'sources') await loadSources()
+        if ((tab.value === 'reviews' && canDevelop.value) || (tab.value === 'exports' && can('datasets.export'))) await loadChoices()
+        if (tab.value === 'exports') {
+            if (!exportFormats.value[exportForm.value.format]) exportForm.value.format = Object.keys(exportFormats.value)[0]
+            exports.value = await request('/api/v1/team-data/exports')
         }
     })
 }
@@ -946,6 +831,10 @@ async function reopen() {
     const why = window.prompt('重开原因')
     if (why) await actItem('reopen', { reason: why })
 }
+async function releaseClaim() {
+    const why = window.prompt('释放领取的原因')
+    if (why?.trim()) await actItem('release', { reason: why.trim() })
+}
 async function closeBatch() {
     if (!window.confirm('关闭后保留已有结果，停止未完成项。继续？')) return
     await action(async () => {
@@ -980,10 +869,7 @@ function exportBody() {
 }
 async function previewExport() {
     await action(async () => {
-        if (exportForm.value.format.startsWith('review_')) {
-            if (!exportForm.value.batch) throw new Error('请选择批次')
-            preview.value = { total: 0, compatible: 0, errors: [], output_fields: ['评测明细'] }
-        } else preview.value = await request('/api/v1/team-data/exports/preview', exportBody())
+        preview.value = await request('/api/v1/team-data/exports/preview', exportBody())
     })
 }
 async function createExport() {
@@ -999,55 +885,6 @@ async function createExport() {
     })
 }
 async function expireExport(id){if(!window.confirm('只清理此导出的临时文件，发布版本和原始材料保留。继续？'))return;await action(async()=>{await request(`/api/v1/team-data/exports/${id}/expire`,{});exports.value=await request('/api/v1/team-data/exports')})}
-async function invite() {
-    await action(async () => {
-        const r = await request('/team/invitations', { name: accountName.value })
-        inviteToken.value = r.invitation
-        users.value = await request('/team/users')
-        accountName.value = ''
-    })
-}
-async function toggleUser(u) {
-    await action(async () => {
-        await request(`/team/users/${u.id}/enabled`, { enabled: !u.enabled })
-        users.value = await request('/team/users')
-    })
-}
-async function resetUser(u) {
-    await action(async () => {
-        const r = await request('/team/invitations', { reset: u.id })
-        inviteToken.value = r.invitation
-    })
-}
-async function adminEnter(id){if(!window.confirm('以系统管理员身份进入此项目，操作会记录在审计中。继续？'))return;await action(async()=>{await request(`/team/admin/projects/${id}/enter`,{});window.location.reload()})}
-async function newProject() {
-    await action(async () => {
-        await request('/team/projects', { name: projectName.value })
-        projectName.value = ''
-        emit('refresh')
-        notice.value = '项目已创建，可在顶部切换。'
-    })
-}
-async function saveMember() {
-    await action(async () => {
-        await request(
-            `/team/projects/${props.project.id}/members/${memberForm.value.user}`,
-            { roles: memberForm.value.roles, version: memberForm.value.version },
-            'PUT'
-        )
-        members.value = await request(`/team/projects/${props.project.id}/members`)
-        memberForm.value = { user: '', roles: [], version: 0 }
-    })
-}
-async function changePassword() {
-    await action(async () => {
-        await request('/team/password', {
-            current: currentPassword.value,
-            password: newPassword.value
-        })
-        window.location.reload()
-    })
-}
 watch(
     dirty,
     (changed) => { if (changed) notice.value = '' }
@@ -1062,7 +899,7 @@ watch(
 watch(
     () => props.selection,
     (value) => {
-        if (value) {
+        if (value && tabs.value.includes(value.tab || 'reviews')) {
             tab.value = value.tab || 'reviews'
             if(value.tab==='sources'){expanded.value=value.source||'';if(value.source){filter.value='';offset.value=0}}
             reviewForm.value.source = value.source || ''
