@@ -87,7 +87,7 @@ export default {
             return this.canManageStorage || this.teamWorkspace?.project.value?.permissions?.includes('workflow.view')
         },
         canChooseFolder() {
-            return !this.teamWorkspace || team.development
+            return !this.teamWorkspace || team.localMode
         },
         rootDirty(){return this.outputRoot!==this.savedOutputRoot},
         ...mapState(useAppConfig, ['local', 'language']),

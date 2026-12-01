@@ -35,7 +35,7 @@
                     <thead><tr><th scope="col">账号</th><th scope="col">类型</th><th scope="col">状态</th><th scope="col">授权项目</th><th scope="col">操作</th></tr></thead>
                     <tbody>
                         <tr v-for="member in filteredUsers" :key="member.id">
-                            <td><strong>{{ member.name }}</strong><small class="account-id">{{ member.id }}</small></td>
+                            <td><strong>{{ member.name }}</strong><small v-if="!member.admin" class="account-id">{{ member.id }}</small></td>
                             <td><span class="tag" :class="{ accent: member.admin }">{{ member.admin ? '管理员' : '用户' }}</span></td>
                             <td><span class="tag status" :class="{ enabled: member.enabled && !member.needs_password }">{{ member.enabled ? member.needs_password ? '待设置密码' : '可用' : '已禁用' }}</span></td>
                             <td><div class="project-tags"><span v-for="p in memberProjects(member.id)" :key="p.id" class="tag">{{ p.name }}</span><small v-if="!memberProjects(member.id).length">未分配</small></div></td>

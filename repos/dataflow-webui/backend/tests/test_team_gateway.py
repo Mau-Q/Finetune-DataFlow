@@ -102,7 +102,7 @@ def test_created_user_gets_only_granted_project_permissions(tmp_path):
 
 
 def test_create_user_and_update_multiple_projects_atomically(tmp_path):
-    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, local_mode=False)
     app.state.store.initialize('owner', PASS, tmp_path / 'legacy')
     with TestClient(app) as owner, TestClient(app) as member:
         login(owner)
@@ -138,7 +138,7 @@ def test_create_user_and_update_multiple_projects_atomically(tmp_path):
 
 
 def test_admin_can_reset_and_delete_member_without_losing_history(tmp_path):
-    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, local_mode=False)
     owner_id = app.state.store.initialize('owner', PASS, tmp_path / 'workspace')
     replacement_password = 'replacement-password-123'
     with TestClient(app) as owner, TestClient(app) as member:
@@ -182,7 +182,7 @@ def test_legacy_serving_ownership_and_explicit_model_grants(tmp_path):
     import json
 
     workspace = tmp_path / 'workspace'
-    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, local_mode=False)
     store = app.state.store
     store.initialize('owner', PASS, workspace)
     with TestClient(app) as owner, TestClient(app) as member:
@@ -214,7 +214,7 @@ def test_legacy_serving_ownership_and_explicit_model_grants(tmp_path):
 
 
 def test_visualization_and_storage_grants_work_independently(tmp_path):
-    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, development=False)
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, local_mode=False)
     store = app.state.store
     store.initialize('owner', PASS, tmp_path / 'workspace')
     storage = '/api/v1/tasks/result-storage'
@@ -357,11 +357,13 @@ def test_nested_credentials_embedded_logs_and_legacy_http_status(tmp_path):
 
 def test_development_keeps_native_local_paths_and_csrf(tmp_path):
     app = create_gateway(tmp_path/'state', FakeWorkers(), secure=False,
-                         development=True, workspace=tmp_path/'workspace')
+                         local_mode=True)
+    app.state.store.initialize('admin', PASS, tmp_path/'workspace')
     with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1)) as client:
         client.headers['Origin'] = 'http://127.0.0.1'
-        result = client.post('/team/dev-login').json()
-        client.headers.update({'X-CSRF-Token': result['csrf'], 'If-Match': '0'})
+        result = client.post('/team/login', json={'name': 'admin', 'password': PASS})
+        assert result.status_code == 200
+        client.headers.update({'X-CSRF-Token': result.json()['csrf'], 'If-Match': '0', 'X-Project-ID': 'default'})
         # Local output directories may live outside the backend workspace.
         response = client.post('/api/v1/library/materials/register',
                                json={'path': str(tmp_path/'external source.txt')})

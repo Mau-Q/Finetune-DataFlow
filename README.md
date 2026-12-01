@@ -32,7 +32,7 @@ cd Finetune-DataFlow
 ./scripts/webui.sh --status
 ```
 
-打开 [本地 WebUI](http://127.0.0.1:8001/)，开发模式自动进入本机默认工作区。停止服务：`./scripts/webui.sh --stop`。
+首次使用或从免密码版本升级时，运行 `./scripts/webui.sh --init-admin` 设置 `admin` 密码，再打开 [本地 WebUI](http://127.0.0.1:8001/) 登录。已有管理员的实例继续使用原账号。停止服务可运行 `./scripts/webui.sh --stop`。
 Windows 首次安装，在 PowerShell 中执行（Core、WebUI、DataFlex 源码已包含在仓库中，不安装可选 MM）：
 
 ```powershell
@@ -43,7 +43,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\webui-windows.ps1 -Action Foreground
 ```
 
-各开发者分别运行本机实例，互不共享账号、数据库、密钥和虚拟环境。Windows 使用根目录 `.venv`，默认以“本地开发者”进入“默认工作区”；退出后刷新停留登录页，“进入本地工作区”可恢复。普通登录使用 `-RequireLogin`，LAN 入口默认不开启开发自动登录。日常只需执行最后一条启动命令，停止前台服务按 Ctrl+C。详细步骤见 [Windows 开发指南](docs/windows-development.md)。
+各开发者分别运行本机实例，互不共享账号、数据库、密钥和虚拟环境。Windows 使用根目录 `.venv`。首次使用时运行 `.\scripts\webui-windows.ps1 -Action InitializeAdmin` 设置密码，之后用账号密码登录。详细步骤见 [Windows 开发指南](docs/windows-development.md)。
 
 DataFlex 固定使用 `repos/dataflex`，不读取 `DATAFLEX_SOURCE_DIR`。导出训练运行包会携带源码；训练主机仍需准备训练依赖和模型，WebUI 安装不会安装 GPU 训练环境。
 

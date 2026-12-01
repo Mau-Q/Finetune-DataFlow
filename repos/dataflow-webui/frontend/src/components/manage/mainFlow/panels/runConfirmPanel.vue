@@ -51,7 +51,7 @@ export default {
         visible: {get(){return this.modelValue},set(v){this.$emit('update:modelValue',v)}},
         canListDrafts() { return !this.teamWorkspace || this.teamWorkspace.project.value?.permissions?.includes('datasets.view') },
         canChangeOutputRoot() { return !this.teamWorkspace || this.teamWorkspace.project.value?.permissions?.includes('project.storage') },
-        canChooseFolder() { return this.canChangeOutputRoot && (!this.teamWorkspace || team.development) },
+        canChooseFolder() { return this.canChangeOutputRoot && (!this.teamWorkspace || team.localMode) },
         compatibleDrafts() { return this.drafts.filter(d => !this.contract || (d.modality === this.contract.modality && (d.training_type || 'sft') === this.contract.training_type)) },
         validTarget() { return this.collectionMode === 'new' ? !!this.collectionName.trim() : this.canListDrafts && this.compatibleDrafts.some(d => d.id === this.draftId) },
         preferenceKey() { return this.contract ? `${this.contract.modality}:${this.contract.training_type}` : 'general' }

@@ -63,20 +63,47 @@ def test_existing_admins_are_migrated_without_losing_project_grants(tmp_path):
         c.execute('DROP INDEX single_lan_admin')
         c.execute('UPDATE users SET admin=1 WHERE id=?', (invited['user_id'],))
         c.execute("INSERT INTO users(id,name,password,admin,enabled) VALUES('local-development','本地开发者','unusable',1,0)")
+        c.execute("INSERT INTO projects VALUES('second','另一个项目',?)", (str(tmp_path / 'secondary'),))
+        c.execute("INSERT INTO members(project,user,roles) VALUES('second','local-development','manage')")
 
-    local = TeamStore(state, development=True)
-    local_token, _ = local.development_login(workspace)
-    assert local.identity(local_token)['admin'] == 1
-    assert local.identity(owner_token)['admin'] == 0
-    assert local.identity(member_token)['admin'] == 0
-    assert local.projects(invited['user_id'])[0]['permissions'] == ['reviews.participate']
-    with pytest.raises(LibraryError, match='不能禁用系统管理员'):
-        local.disable(local.identity(local_token), 'local-development', False)
+    upgraded = TeamStore(state)
+    assert upgraded.identity(owner_token)['id'] == owner
+    assert upgraded.identity(owner_token)['admin'] == 1
+    assert upgraded.identity(member_token)['admin'] == 0
+    assert upgraded.projects(invited['user_id'])[0]['permissions'] == ['reviews.participate']
+    assert upgraded.access(owner, 'second')['id'] == 'second'
+    with upgraded.tx() as c:
+        assert c.execute("SELECT 1 FROM users WHERE id='local-development'").fetchone() is None
+        assert c.execute("SELECT name FROM deleted_users WHERE id='local-development'").fetchone()[0] == '本地开发者'
 
-    lan = TeamStore(state)
-    assert lan.identity(owner_token)['id'] == owner
-    assert lan.identity(owner_token)['admin'] == 1
-    assert lan.identity(member_token)['admin'] == 0
+
+def test_upgrade_local_only_workspace_preserves_projects_and_invalidates_legacy_session(tmp_path):
+    from app.services.team_store import digest
+
+    workspace = tmp_path / 'workspace'
+    state = tmp_path / 'state'
+    prior = TeamStore(state)
+    with prior.tx() as c:
+        c.execute("INSERT INTO users(id,name,password) VALUES('local-development','本地开发者','unusable')")
+        c.execute("INSERT INTO projects VALUES('default','默认工作区',?)", (str(workspace),))
+        c.execute("INSERT INTO projects VALUES('second','另一个项目',?)", (str(tmp_path / 'second'),))
+        c.execute("INSERT INTO members(project,user,roles) VALUES('second','local-development','manage')")
+        c.execute("INSERT INTO users(id,name,password) VALUES('member','member','unusable')")
+        c.execute("INSERT INTO members(project,user,roles) VALUES('default','member','reviews.participate')")
+        c.execute("INSERT INTO sessions VALUES(?,'local-development','old-csrf',9999999999,'default')", (digest('old-session'),))
+
+    upgraded = TeamStore(state)
+    assert not upgraded.is_initialized()
+    with pytest.raises(LibraryError, match='请登录'):
+        upgraded.identity('old-session')
+    uid = upgraded.initialize('admin', PASS, tmp_path / 'new-path')
+    assert upgraded.is_initialized()
+    token, _ = upgraded.login('admin', PASS, 'test')
+    assert TeamStore(state).identity(token)['admin'] == 1
+    assert uid == 'local-development'
+    assert upgraded.access(uid, 'default')['root'] == str(workspace)
+    assert upgraded.access(uid, 'second')['id'] == 'second'
+    assert upgraded.projects('member')[0]['permissions'] == ['reviews.participate']
 
 
 def test_legacy_initialization_is_reentrant_safe_and_preserves_identity(tmp_path):

@@ -3,10 +3,9 @@
     <section v-else-if="!ready" class="team-login">
         <div class="login-card">
             <div class="brand">DataFlow</div>
-            <h1>{{ development ? '本地开发工作区' : initialized ? '登录团队工作区' : '初始化团队工作区' }}</h1>
-            <button v-if="development" class="primary" :disabled="busy" @click="enterDevelopment">进入本地工作区</button>
-            <p v-if="!initialized && !development">
-                请在部署主机运行管理员初始化命令，然后刷新页面。
+            <h1>{{ initialized ? '登录工作区' : '初始化管理员' }}</h1>
+            <p v-if="!initialized">
+                请在服务主机运行管理员初始化命令，设置 admin 密码后刷新页面。
             </p>
             <form v-if="initialized" @submit.prevent="login">
                 <label>账号<input v-model="name" autocomplete="username" required /></label
@@ -56,7 +55,6 @@
 import { ref, computed, onMounted, onBeforeUnmount, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { team, request } from './client'
-import { shouldAutoLogin, markLoggedOut, clearLoggedOut } from './developmentSession.js'
 import { useTheme } from '@/stores/theme'
 import TeamWorkspace from './TeamWorkspace.vue'
 import TeamManagement from './TeamManagement.vue'
@@ -65,7 +63,6 @@ const route = useRoute()
 const router = useRouter()
 const theme = useTheme(),
     local = ref(false),
-    development = ref(false),
     ready = ref(false),
     initialized = ref(false),
     user = ref({ projects: [] }),
@@ -125,7 +122,6 @@ async function login() {
         const r = await request('/team/login', { name: name.value, password: password.value })
         team.csrf = r.csrf
         password.value = ''
-        clearLoggedOut(sessionStorage)
         await load()
         if (!project.value && user.value.projects.length) {
             await request('/team/project', { project: user.value.projects[0].id })
@@ -137,17 +133,7 @@ async function logout() {
     if(!canLeave())return
     await action(async () => {
         await request('/team/logout', {})
-        markLoggedOut(sessionStorage)
         window.location.reload()
-    })
-}
-async function enterDevelopment() {
-    await action(async () => {
-        const result = await request('/team/dev-login', {})
-        team.csrf = result.csrf
-        clearLoggedOut(sessionStorage)
-        initialized.value = true
-        await load()
     })
 }
 onMounted(async () => {
@@ -163,18 +149,11 @@ onMounted(async () => {
             return
         }
         team.enabled = true
-        development.value = status.development === true
-        team.development = development.value
+        team.localMode = status.local === true
         initialized.value = status.initialized
         if (initialized.value) {
             try { await load(); return }
             catch (e) { if (e.status !== 401) throw e }
-        }
-        if (shouldAutoLogin(status, sessionStorage)) {
-            const result = await request('/team/dev-login', {})
-            team.csrf = result.csrf
-            initialized.value = true
-            await load()
         }
     })
 })

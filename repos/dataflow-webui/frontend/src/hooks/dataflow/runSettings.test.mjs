@@ -48,7 +48,7 @@ const panel = new Function('axios','BasePanel','team','operationErrorMessage',
   panelRequests.push(url)
   return {data:{success:true,data:url.includes('collection-target')?prefs:drafts}}
  }
-}, {}, {development:false}, operationErrorMessage)
+}, {}, {localMode:false}, operationErrorMessage)
 function panelState(){
  const s={...panel.data(),...panel.methods,modelValue:true,pipelineName:'Text DPO',contract:{modality:'text',training_type:'dpo'},events:[],async request(){return {output_root:'/results'}},$emit(...x){this.events.push(x)}}
  for(const [k,d] of Object.entries(panel.computed))Object.defineProperty(s,k,{get:()=>typeof d==='function'?d.call(s):d.get.call(s),set:v=>d.set?.call(s,v)})

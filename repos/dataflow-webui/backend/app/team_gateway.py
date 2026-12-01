@@ -56,10 +56,9 @@ def policy(path, method, permissions, *, local=False):
         raise LibraryError('请使用上传，团队模式不开放任意主机路径',403)
 
 
-def create_gateway(state=None, workers=None, secure=None, development=None, workspace=None):
-    development = development if development is not None else os.environ.get("DATAFLOW_DEV_AUTO_LOGIN") == "1"
-    workspace = Path(workspace or os.environ.get('DATAFLOW_WORKSPACE_DIR') or BACKEND).resolve()
-    store=TeamStore(state or os.environ.get('DATAFLOW_TEAM_DIR',BACKEND/'data/collaboration'), development=development)
+def create_gateway(state=None, workers=None, secure=None, local_mode=None):
+    local_mode = local_mode if local_mode is not None else os.environ.get("DATAFLOW_LOCAL_MODE") == "1"
+    store=TeamStore(state or os.environ.get('DATAFLOW_TEAM_DIR',BACKEND/'data/collaboration'))
     workers=workers or Workers(store.root)
     secure=secure if secure is not None else os.environ.get('DATAFLOW_COOKIE_SECURE','1')=='1'
     @asynccontextmanager
@@ -77,12 +76,12 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
 
     @app.middleware('http')
     async def security(request,call_next):
-        if development:
+        if local_mode:
             try:
                 require_local(request)
             except LibraryError as exc:
                 return JSONResponse({'detail':str(exc)},status_code=exc.status)
-        # Mutations require an explicit same-origin Origin even on login/accept.
+        # Mutations require an explicit same-origin Origin, including login.
         if request.method not in {'GET','HEAD','OPTIONS'}:
             origin=request.headers.get('origin','')
             expected=str(request.base_url).rstrip('/')
@@ -102,8 +101,6 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
 
     def actor(request,write=True):
         user=store.identity(request.cookies.get('df_session'))
-        if not development and user['id'] == 'local-development':
-            raise LibraryError('开发会话不可用于普通登录模式', 401)
         if write and request.method not in {'GET','HEAD'} and not secrets.compare_digest(request.headers.get('x-csrf-token',''),user['csrf']):
             raise LibraryError('会话校验失败，请刷新',403)
         return user
@@ -174,18 +171,7 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
 
     @app.get('/team/status')
     def status():
-        with store.tx() as c:initialized=bool(c.execute('SELECT 1 FROM users').fetchone())
-        return {'mode':'lan','initialized':initialized,'development':development}
-
-    @app.post('/team/dev-login')
-    async def development_login(request:Request):
-        if not development:
-            raise LibraryError('开发自动登录未启用', 404)
-        require_local(request)
-        token, csrf = store.development_login(workspace)
-        response = JSONResponse({'csrf':csrf})
-        response.set_cookie('df_session',token,httponly=True,secure=secure,samesite='strict',max_age=43200)
-        return response
+        return {'mode': 'lan', 'initialized': store.is_initialized(), 'local': local_mode}
 
     @app.post('/team/login')
     async def login(request:Request):
@@ -261,10 +247,9 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
         if not user['admin']:raise LibraryError('需要系统管理权限',403)
         with store.tx() as c:
             return [
-                dict(store.account(row), protected=bool(row['admin'] or row['id'] == 'local-development'))
+                dict(row, protected=bool(row['admin']))
                 for row in c.execute("""SELECT id,name,admin,enabled,
-                    (password='unusable' AND id<>'local-development') AS needs_password FROM users""")
-                if development or row['id'] != 'local-development'
+                    (password='unusable') AS needs_password FROM users""")
             ]
 
     def permission_catalog():
@@ -395,7 +380,7 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
         legacy_personal_serving = serving_write and 'develop' in project['roles'] and 'manage' not in project['roles']
         if legacy_personal_serving:
             permissions = permissions | {'models.manage', 'models.call'}
-        policy(request.url.path,request.method,permissions,local=development)
+        policy(request.url.path,request.method,permissions,local=local_mode)
         body=await request.body()
         payload = {}
         default_storage_only = (request.url.path == '/api/v1/tasks/result-storage/check'
@@ -416,7 +401,7 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
                         check_paths(v)
                 elif isinstance(value,list):
                     for v in value:check_paths(v)
-            if not development:
+            if not local_mode:
                 check_paths(payload)
         if request.url.path=='/api/v1/team-data/reviews' and request.method=='POST':
             for reviewer in payload.get('reviewers',[]):

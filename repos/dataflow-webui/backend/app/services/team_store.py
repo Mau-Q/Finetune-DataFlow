@@ -11,6 +11,9 @@ from app.services.data_library import LibraryError
 from app.services.team_permissions import ALL, LEGACY, TEMPLATES, effective
 
 
+LEGACY_LOCAL_USER = "local-development"
+
+
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -31,8 +34,7 @@ def verify(password, stored):
 
 
 class TeamStore:
-    def __init__(self, root, *, development=False):
-        self.development = development
+    def __init__(self, root):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / 'team.sqlite3'
@@ -64,13 +66,12 @@ class TeamStore:
                     [(secrets.token_hex(12), name, json.dumps(grants)) for name, grants in TEMPLATES.items()],
                 )
             # The initialization audit identifies the original LAN administrator.
-            # Local development derives its administrator from the dedicated identity.
             if not c.execute("SELECT 1 FROM sqlite_master WHERE name='single_lan_admin'").fetchone():
                 c.execute("""UPDATE users SET admin=0 WHERE admin<>0 AND id IS NOT (
                     SELECT actor FROM audit WHERE action='migration-v1' AND object='legacy-import' ORDER BY id LIMIT 1
                 )""")
-                c.execute("UPDATE users SET enabled=1 WHERE id='local-development'")
                 c.execute('CREATE UNIQUE INDEX single_lan_admin ON users(admin) WHERE admin=1')
+            self.retire_legacy_login(c)
         self.path.chmod(0o600)
 
     @contextmanager
@@ -94,43 +95,66 @@ class TeamStore:
         c.execute('INSERT INTO audit(actor,project,action,object,time,result) VALUES(?,?,?,?,?,?)',
                   (actor, project, action, str(obj)[:240], time.time(), result))
 
+    def retire_legacy_login(self, c):
+        legacy = c.execute("SELECT name FROM users WHERE id=? AND password='unusable'",
+                           (LEGACY_LOCAL_USER,)).fetchone()
+        if not legacy:
+            return
+        c.execute('DELETE FROM sessions WHERE user=?', (LEGACY_LOCAL_USER,))
+        admin = c.execute("SELECT id FROM users WHERE admin=1 AND enabled=1 AND password<>'unusable'").fetchone()
+        if not admin:
+            # Preserve the member ID for host-side administrator setup.
+            return
+
+        for membership in c.execute("SELECT project,roles FROM members WHERE user=? AND roles<>''",
+                                    (LEGACY_LOCAL_USER,)).fetchall():
+            project = membership['project']
+            current = c.execute('SELECT roles,version FROM members WHERE project=? AND user=?',
+                                (project, admin['id'])).fetchone()
+            grants = set(membership['roles'].split(','))
+            if current and current['roles']:
+                grants.update(current['roles'].split(','))
+            self.write_membership(c, admin, project, admin['id'], grants, current['version'] if current else 0)
+        c.execute('INSERT OR IGNORE INTO deleted_users VALUES(?,?)', (LEGACY_LOCAL_USER, legacy['name']))
+        c.execute('DELETE FROM members WHERE user=?', (LEGACY_LOCAL_USER,))
+        c.execute('DELETE FROM users WHERE id=?', (LEGACY_LOCAL_USER,))
+        self.audit(c, admin['id'], None, 'retire-local-login', LEGACY_LOCAL_USER)
+
+    def is_initialized(self):
+        with self.tx() as c:
+            return bool(c.execute("SELECT 1 FROM users WHERE admin=1 AND enabled=1 AND password<>'unusable'").fetchone())
+
     def initialize(self, name, password, legacy_root):
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120 or name.strip() == '本地开发者':
+            raise LibraryError('管理员账号名无效')
+        name = name.strip()
         hashed = password_hash(password)
-        preferences={'language':'cn','theme':'light'}
-        legacy_preferences=Path(legacy_root)/'data/user_preferences.json'
+        preferences = {'language': 'cn', 'theme': 'light'}
+        root = Path(legacy_root).resolve()
+        legacy_preferences = root / 'data/user_preferences.json'
         if legacy_preferences.is_file():
-            saved=json.loads(legacy_preferences.read_text('utf-8'))
+            saved = json.loads(legacy_preferences.read_text('utf-8'))
             preferences.update({k:saved[k] for k in ('language','theme') if k in saved})
         with self.tx() as c:
-            if c.execute('SELECT 1 FROM users').fetchone():
+            if c.execute('SELECT 1 FROM users WHERE admin=1').fetchone():
                 raise LibraryError('管理员已初始化', 409)
-            uid = 'u_' + secrets.token_hex(12)
-            c.execute('INSERT INTO users(id,name,password,admin,preferences) VALUES(?,?,?,1,?)', (uid, name, hashed, json.dumps(preferences)))
-            c.execute('INSERT INTO projects VALUES(?,?,?)', ('default', '默认工作区', str(Path(legacy_root).resolve())))
-            c.execute('INSERT INTO members(project,user,roles) VALUES(?,?,?)', ('default', uid, 'manage,develop,review'))
+            if c.execute('SELECT 1 FROM users WHERE name=?', (name,)).fetchone():
+                raise LibraryError('账号名已存在，请指定其他管理员账号名', 409)
+            legacy = c.execute("SELECT id FROM users WHERE id=? AND password='unusable'",
+                               (LEGACY_LOCAL_USER,)).fetchone()
+            if legacy:
+                uid = legacy['id']
+                c.execute('UPDATE users SET name=?,password=?,admin=1,enabled=1 WHERE id=?', (name, hashed, uid))
+                c.execute('DELETE FROM sessions WHERE user=?', (uid,))
+            else:
+                uid = 'u_' + secrets.token_hex(12)
+                c.execute('INSERT INTO users(id,name,password,admin,preferences) VALUES(?,?,?,1,?)',
+                          (uid, name, hashed, json.dumps(preferences)))
+            c.execute("INSERT INTO projects VALUES('default','默认工作区',?) ON CONFLICT(id) DO NOTHING", (str(root),))
+            c.execute("""INSERT INTO members(project,user,roles) VALUES('default',?,'manage,develop,review')
+                         ON CONFLICT(project,user) DO UPDATE SET roles=excluded.roles,version=members.version+1""", (uid,))
             self.audit(c, uid, 'default', 'migration-v1', 'legacy-import')
             return uid
-
-    def development_login(self, workspace):
-        """Idempotently create a dedicated local identity, preserving real accounts."""
-        uid = 'local-development'
-        root = str(Path(workspace).resolve())
-        with self.tx() as c:
-            c.execute("INSERT OR IGNORE INTO users(id,name,password) VALUES(?,?,'unusable')",
-                      (uid, '本地开发者'))
-            user = c.execute('SELECT enabled FROM users WHERE id=?', (uid,)).fetchone()
-            if not user or not user['enabled']:
-                raise LibraryError('本地开发账号已禁用', 403)
-            existing = c.execute("SELECT root FROM projects WHERE id='default'").fetchone()
-            if existing and Path(existing['root']).resolve() != Path(root):
-                raise LibraryError('默认工作区指向其他目录，请检查开发配置', 409)
-            c.execute("INSERT OR IGNORE INTO projects VALUES('default','默认工作区',?)", (root,))
-            c.execute("INSERT OR IGNORE INTO members(project,user,roles) VALUES('default',?,'manage,develop,review')", (uid,))
-            token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
-            c.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))
-            c.execute("INSERT INTO sessions VALUES(?,?,?,?,'default')", (digest(token), uid, csrf, time.time()+43200))
-            self.audit(c, uid, 'default', 'development-login')
-            return token, csrf
 
     def login(self, name, password, address):
         key = digest(address + ':' + str(name))
@@ -155,12 +179,7 @@ class TeamStore:
             r = c.execute('SELECT u.id,u.name,u.admin,s.csrf,s.project FROM sessions s JOIN users u ON u.id=s.user WHERE s.token=? AND s.expires>? AND u.enabled=1', (digest(token or ''), time.time())).fetchone()
             if not r:
                 raise LibraryError('请登录', 401)
-            return self.account(r)
-
-    def account(self, row):
-        if self.development:
-            return dict(row, admin=int(row['id'] == 'local-development'))
-        return dict(row)
+            return dict(r)
 
     def projects(self, uid):
         with self.tx() as c:
@@ -261,7 +280,7 @@ class TeamStore:
         target = c.execute('SELECT id,name,admin FROM users WHERE id=?', (uid,)).fetchone()
         if not target:
             raise LibraryError('账号不存在', 404)
-        if target['admin'] or uid == 'local-development':
+        if target['admin']:
             raise LibraryError('此操作仅适用于普通用户', 409)
         return target
 
@@ -327,7 +346,7 @@ class TeamStore:
         with self.tx() as c:
             target=c.execute('SELECT * FROM users WHERE id=?',(uid,)).fetchone()
             if not target:raise LibraryError('账号不存在',404)
-            if not enabled and (target['admin'] or uid == 'local-development'):
+            if not enabled and target['admin']:
                 raise LibraryError('不能禁用系统管理员账号', 409)
             c.execute('UPDATE users SET enabled=? WHERE id=?',(int(enabled),uid))
             c.execute('DELETE FROM sessions WHERE user=?',(uid,))

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("Foreground", "Daemon", "Status", "Stop")]
+    [ValidateSet("Foreground", "Daemon", "Status", "Stop", "InitializeAdmin")]
     [string]$Action = "Foreground",
     [switch]$RequireLogin
 )
@@ -44,7 +44,7 @@ function Get-BackendProcess {
     return $process
 }
 
-if ($Action -in @("Foreground", "Daemon")) {
+if ($Action -in @("Foreground", "Daemon", "InitializeAdmin")) {
     if (-not (Test-Path $Python)) {
         throw "Python environment not found: $Python. Run .\scripts\setup-windows.ps1 first."
     }
@@ -54,6 +54,10 @@ if ($Action -in @("Foreground", "Daemon")) {
 }
 
 switch ($Action) {
+    "InitializeAdmin" {
+        Invoke-CheckedNative $Python @($Server, "--init-admin")
+        break
+    }
     "Status" {
         $process = Get-BackendProcess
         if ($null -eq $process) {

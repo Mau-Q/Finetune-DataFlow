@@ -22,13 +22,13 @@ cd Finetune-DataFlow
 ./scripts/webui.sh --stop
 ```
 
-打开 `http://127.0.0.1:8001/`。本地开发默认自动进入“默认工作区”，首次启动自动创建独立的“本地开发者”身份，不需要管理员密码。每位开发者在自己的电脑运行实例，数据库、账号、任务和模型服务配置都保存在本机，不通过 Git 同步。
+打开 `http://127.0.0.1:8001/`，使用账号密码登录。数据库、账号、任务和模型服务配置都保存在各自实例中。
 
 前台调试可运行 `./scripts/dev.sh` 或 `./scripts/webui.sh`；日志在终端，后台日志在 `repos/dataflow-webui/.backend.log`。前后端热更新开发可另开终端，在 `frontend` 目录运行 `npm run dev`，Vite 会把 `/team` 和 `/api` 转发到 `8001`。修改后端代码需在没有任务运行时重启后端；网关会管理私有项目进程。
 
-退出后当前标签页停留在登录页；点击“进入本地工作区”可重新进入。已有管理员账号保留，开发身份不复用管理员密码。测试正常登录流程可运行 `./scripts/dev.sh --require-login`，或用 `DATAFLOW_DEV_AUTO_LOGIN=0 ./scripts/webui.sh`。新机器如需使用普通账号，先按 [团队指南](lan-usage.md) 初始化管理员，再选择正常登录模式。
+首次使用或从免密码版本升级时，在终端运行 `./scripts/webui.sh --init-admin` 设置 `admin` 密码。已有管理员继续使用原账号。
 
-开发模式仅允许本机连接和本机 Host，不支持把端口转发给其他人；局域网部署使用独立的 `start-lan.sh`，默认不开启开发自动登录。产品内 Agent/MCP 入口已移除。
+本机入口仅接受回环连接和对应的 Host。局域网部署使用独立的 `start-lan.sh`。产品内 Agent/MCP 入口已移除。
 
 更新前端后，进入 `repos/dataflow-webui/frontend` 执行 `npm run build` 并刷新页面；后台模式更新 Python 后，在没有任务写入时停止并重新启动。
 
@@ -56,7 +56,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\webui-windows.ps1 -Action Foreground
 ```
 
-需要测试正常登录时运行 `.\scripts\webui-windows.ps1 -Action Foreground -RequireLogin`。
+首次使用或从免密码版本升级时，在 PowerShell 运行 `.\scripts\webui-windows.ps1 -Action InitializeAdmin` 设置管理员密码。
 
 后台模式仍然可用，但日志会写入文件：
 
