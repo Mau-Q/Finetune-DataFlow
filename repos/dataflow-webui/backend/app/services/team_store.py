@@ -19,8 +19,10 @@ def digest(value):
 
 
 def password_hash(password, salt=None):
-    if not isinstance(password, str) or len(password) < 12 or len(password) > 1024:
-        raise LibraryError('密码需为 12–1024 个字符')
+    if not isinstance(password, str) or not password:
+        raise LibraryError('请输入密码')
+    if len(password) > 1024:
+        raise LibraryError('密码不能超过 1024 个字符')
     salt = salt or secrets.token_hex(16)
     value = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
     return salt + ':' + value

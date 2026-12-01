@@ -131,7 +131,7 @@
                 <h2>修改我的密码</h2>
                 <form @submit.prevent="changePassword">
                     <label>当前密码<input v-model="currentPassword" type="password" autocomplete="current-password" required /></label>
-                    <label>新密码<input v-model="newPassword" type="password" autocomplete="new-password" minlength="12" required /></label>
+                    <label>新密码<input v-model="newPassword" type="password" autocomplete="new-password" maxlength="1024" required /></label>
                     <button class="primary" :disabled="busy">保存并重新登录</button>
                 </form>
             </section>
@@ -149,9 +149,9 @@
                     <div v-if="dialogMode === 'create' || dialogMode === 'reset'" class="editor-password">
                         <p v-if="dialogMode === 'reset'">为「{{ editingMember?.name }}」设置新密码。保存后该成员需要重新登录。</p>
                         <label>{{ dialogMode === 'create' ? '初始密码' : '新密码' }}
-                            <input v-model="memberPassword" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required />
+                            <input v-model="memberPassword" type="password" autocomplete="new-password" maxlength="1024" required />
                         </label>
-                        <label>确认密码<input v-model="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required /></label>
+                        <label>确认密码<input v-model="confirmPassword" type="password" autocomplete="new-password" maxlength="1024" required /></label>
                     </div>
                     <template v-if="dialogMode === 'project'">
                         <label>项目名称<input v-model.trim="projectName" maxlength="120" required /></label>

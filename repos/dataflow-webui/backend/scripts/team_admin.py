@@ -16,7 +16,7 @@ def main(argv=None):
     store = TeamStore(args.state)
     if store.is_initialized():
         raise SystemExit('管理员已初始化，请使用原账号登录。')
-    first = getpass.getpass('管理员密码（至少 12 字符）: ')
+    first = getpass.getpass('管理员密码: ')
     if first != getpass.getpass('再次输入: '):
         raise SystemExit('密码不一致')
     try:

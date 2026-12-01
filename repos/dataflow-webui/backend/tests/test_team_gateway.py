@@ -20,8 +20,8 @@ class FakeWorkers:
     async def close(self):pass
 
 
-def login(client,name='owner'):
-    r=client.post('/team/login',json={'name':name,'password':PASS},headers={'Origin':'http://testserver'})
+def login(client,name='owner',password=PASS):
+    r=client.post('/team/login',json={'name':name,'password':password},headers={'Origin':'http://testserver'})
     assert r.status_code==200,r.text
     client.headers.update({'Origin':'http://testserver','X-CSRF-Token':r.json()['csrf']})
     return client.get('/team/me').json()
@@ -141,20 +141,34 @@ def test_create_user_and_update_multiple_projects_atomically(tmp_path):
         assert [(p['id'], p['permissions']) for p in remaining] == [(second, ['sources.view'])]
 
 
+def test_admin_can_change_own_password_to_short_value(tmp_path):
+    app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, local_mode=False)
+    app.state.store.initialize('owner', PASS, tmp_path / 'workspace')
+    with TestClient(app) as owner:
+        login(owner)
+        assert owner.post('/team/password', json={'current': PASS, 'password': ''}).status_code == 400
+        assert owner.post('/team/password', json={'current': PASS, 'password': 'short'}).status_code == 200
+        assert owner.get('/team/me').status_code == 401
+        assert owner.post('/team/login', json={'name': 'owner', 'password': PASS}).status_code == 401
+        assert owner.post('/team/login', json={'name': 'owner', 'password': 'short'}).status_code == 200
+        assert owner.get('/team/me').json()['admin'] == 1
+
+
 def test_admin_can_reset_and_delete_member_without_losing_history(tmp_path):
     app = create_gateway(tmp_path / 'state', FakeWorkers(), secure=False, local_mode=False)
     owner_id = app.state.store.initialize('owner', PASS, tmp_path / 'workspace')
-    replacement_password = 'replacement-password-123'
+    initial_password = 'read'
+    replacement_password = 'next'
     with TestClient(app) as owner, TestClient(app) as member:
         login(owner)
-        payload = {'name': 'member', 'password': PASS, 'project_grants': [
+        payload = {'name': 'member', 'password': initial_password, 'project_grants': [
             {'project': 'default', 'permissions': ['reviews.participate']},
         ]}
         created = owner.post('/team/users', json=payload)
         uid = created.json()['user_id']
         assert created.status_code == 201
         assert set(created.json()) == {'user_id', 'name'}
-        login(member, 'member')
+        login(member, 'member', initial_password)
         path = f'/team/users/{uid}'
         assert member.delete(path).status_code == 403
         assert member.post('/team/users', json={**payload, 'name': 'another'}).status_code == 403
@@ -163,7 +177,7 @@ def test_admin_can_reset_and_delete_member_without_losing_history(tmp_path):
         reset = owner.put(path + '/password', json={'password': replacement_password})
         assert reset.status_code == 200
         assert member.get('/team/me').status_code == 401
-        assert member.post('/team/login', json={'name': 'member', 'password': PASS}).status_code == 401
+        assert member.post('/team/login', json={'name': 'member', 'password': initial_password}).status_code == 401
         logged_in = member.post('/team/login', json={'name': 'member', 'password': replacement_password})
         assert logged_in.status_code == 200
         assert member.get('/team/me').json()['projects'][0]['permissions'] == ['reviews.participate']
