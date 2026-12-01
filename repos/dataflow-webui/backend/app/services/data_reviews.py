@@ -67,12 +67,16 @@ class DataReviews:
                 bid='review_'+uuid.uuid4().hex
                 batch={'id':bid,'source':rec['id'],'draft_id':rec.get('draft_id',rec['id']),'kind':kind,'name':body.get('name') or rec['name']+' · 人工评测','total_available':len(rows),'count':count,'seed':seed,'sampled':count<len(rows),'template':template,'reviewers':list(dict.fromkeys(reviewers)),'created_by':actor,'created_at':_now(),'status':'in_progress','version':1,'media_bindings':rec.get('media_bindings',{}),'modality':rec['modality'],'training_type':rec.get('training_type','sft')}
                 c.execute('INSERT INTO review_batches VALUES(?,?,?)',(bid,actor+':'+key,self.db.encode(batch)))
+                task_cache={}
                 for position in positions:
                     sid=ids[position];rev=self.remember(c,sid,rows[position]);item={'id':'item_'+uuid.uuid4().hex,'batch':bid,'sample_id':sid,'revision':rev,'original_revision':rev,'row':rows[position],'original_row':rows[position],'sources':rec.get('sample_sources',{}).get(sid,[]),'source_missing':not rec.get('sample_sources',{}).get(sid),'status':'pending','owner':None,'version':1,'saved':{},'decision':None,'history':[],'skipped':False}
                     item['context']=[]
                     context_seen=set()
                     for source in item['sources']:
-                        task=self.tasks.get(source.get('task_id')) if self.tasks else None
+                        task_id=source.get('task_id')
+                        if task_id not in task_cache:
+                            task_cache[task_id]=self.tasks.get(task_id) if self.tasks and task_id else None
+                        task=task_cache[task_id]
                         frozen=(task or {}).get('pipeline_config',{}).get('execution_options',{}).get('input_snapshot',{})
                         entries=frozen.get('materials') or ([frozen] if frozen.get('path') else [])
                         for entry in entries:
@@ -128,6 +132,23 @@ class DataReviews:
                 continue
             raise LibraryError('所有必评维度需要 1–5 整数或无法判断原因')
         return {'scores':scores,'conclusion':conclusion,'comment':comment,'tags':tags}
+
+    def claim_many(self,bid,count,actor,roles):
+        if type(count) is not int or not 1<=count<=10000:raise LibraryError('领取数量需为 1–10000 的整数')
+        with self.lib._writing():
+            with self.db.transaction() as c:
+                b=self._batch(c,bid,actor,roles)
+                if 'review' not in roles or actor not in b['reviewers']:raise LibraryError('未获此批次评测权限',403)
+                if b['status']!='in_progress':raise LibraryError('批次已关闭或完成',409)
+                claimed=[]
+                for row in c.execute('SELECT id,payload FROM review_items WHERE batch=? ORDER BY rowid',(bid,)).fetchall():
+                    item=json.loads(row[1])
+                    if item['status']!='pending':continue
+                    item.update(status='claimed',owner=actor,skipped=False,version=item['version']+1)
+                    c.execute('UPDATE review_items SET payload=? WHERE id=?',(self.db.encode(item),row[0]))
+                    claimed.append(item['id'])
+                    if len(claimed)>=count:break
+                return {'claimed':claimed,'count':len(claimed)}
 
     def action(self,bid,iid,operation,body,actor,roles):
         with self.lib._writing():
@@ -191,6 +212,22 @@ class DataReviews:
             if b['version']!=version:raise LibraryError('批次已更新',409)
             b.update(status='closed',version=b['version']+1,closed_by=actor,closed_at=_now())
             c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid));return b
+
+    def delete(self,bid,actor,roles,version):
+        if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)
+        with self.lib._writing():
+            with self.db.transaction() as c:
+                b=self._batch(c,bid,actor,roles)
+                if b['version']!=version:raise LibraryError('批次已更新，请刷新',409)
+                items=[json.loads(r[0]) for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))]
+                if any(i.get('decision') or any(h.get('conclusion') for h in i.get('history',[])) for i in items):
+                    raise LibraryError('批次已有评测记录，不能删除；可关闭批次',409)
+                if any(json.loads(r[0]).get('batch')==bid for r in c.execute('SELECT payload FROM data_exports')):
+                    raise LibraryError('批次已有导出快照，不能删除',409)
+                c.execute('DELETE FROM review_context WHERE batch=?',(bid,))
+                c.execute('DELETE FROM review_items WHERE batch=?',(bid,))
+                c.execute('DELETE FROM review_batches WHERE id=?',(bid,))
+                return {'deleted':bid}
 
     def passed(self,bid,actor,roles):
         return [i for i in self.detail(bid,actor,roles)['items'] if i['decision'] and i['decision']['conclusion']=='pass']

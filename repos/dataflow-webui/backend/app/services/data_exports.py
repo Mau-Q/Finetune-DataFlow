@@ -67,6 +67,11 @@ class DataExports:
         raise LibraryError('导出格式无效')
 
     def preview(self,body,actor,roles):
+        if body.get('format') in {'review_csv','review_jsonl'}:
+            if not body.get('batch'):raise LibraryError('请选择评测批次')
+            rows=self._review_rows(body['batch'],actor,[*roles,'develop'])
+            return {'total':len(rows),'compatible':len(rows),'errors':[],
+                    'output_fields':['评测明细'],'excluded_fields':[],'media_included':False}
         with self.lib._writing():rec=self.selection(body,actor,roles)
         format=body.get('data_format',body.get('format','jsonl'))
         if format=='package':format='jsonl'
@@ -83,8 +88,15 @@ class DataExports:
         batch=self.reviews.detail(bid,actor,roles)
         return [{'batch':bid,'item':i['id'],'sample_id':i['sample_id'],'revision':i['revision'],'original_revision':i['original_revision'],'status':i['status'],**(i['decision'] or {})} for i in batch['items']]
 
+    @staticmethod
+    def allowed(format, roles):
+        if 'team-grants' not in roles:
+            return bool(set(roles) & {'manage', 'develop'})
+        permission = 'reviews.export' if format in {'review_csv', 'review_jsonl'} else 'datasets.export'
+        return permission in roles
+
     def create(self,body,actor,roles,project='local'):
-        if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)
+        if not self.allowed(body.get('format'),roles):raise LibraryError('未获此格式的导出权限',403)
         key=body.get('request_id')
         if not isinstance(key,str) or not 1<=len(key)<=200:raise LibraryError('需要幂等请求标识')
         fingerprint=_hash(_json_bytes(body))
@@ -98,7 +110,7 @@ class DataExports:
                 format=body.get('format','jsonl')
                 if format in {'review_csv','review_jsonl'}:
                     if not body.get('batch'):raise LibraryError('请选择评测批次')
-                    review_rows=self._review_rows(body['batch'],actor,roles);snapshot=None
+                    review_rows=self._review_rows(body['batch'],actor,[*roles,'develop']);snapshot=None
                     if not review_rows:raise LibraryError('评测批次为空')
                 else:
                     snapshot=self.selection(body,actor,roles);review_rows=None
@@ -158,24 +170,27 @@ class DataExports:
     @staticmethod
     def public(rec):return {k:v for k,v in rec.items() if k!='request_hash'}
 
-    def list(self):
-        with self.db.reading() as c:return [self.public(json.loads(r[0])) for r in c.execute('SELECT payload FROM data_exports ORDER BY rowid DESC')]
+    def list(self,roles=('develop',)):
+        with self.db.reading() as c:
+            records=(json.loads(r[0]) for r in c.execute('SELECT payload FROM data_exports ORDER BY rowid DESC'))
+            return [self.public(rec) for rec in records if self.allowed(rec.get('format'),roles)]
 
-    def download(self,eid):
+    def download(self,eid,roles=('develop',)):
         with self.db.reading() as c:row=c.execute('SELECT payload FROM data_exports WHERE id=?',(eid,)).fetchone()
         if not row:raise LibraryError('导出不存在',404)
         rec=json.loads(row[0])
+        if not self.allowed(rec.get('format'),roles):raise LibraryError('导出不存在',404)
         if rec['status']!='ready':raise LibraryError('导出尚不可下载',409)
         path=self.root/rec['filename']
         if not path.is_file() or _hash(path.read_bytes())!=rec['sha256']:raise LibraryError('导出文件已缺失或损坏',409)
         return path
 
     def expire(self,eid,actor,roles):
-        if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)
         with self.db.transaction() as c:
             row=c.execute('SELECT payload FROM data_exports WHERE id=?',(eid,)).fetchone()
             if not row:raise LibraryError('导出不存在',404)
             rec=json.loads(row[0])
+            if not self.allowed(rec.get('format'),roles):raise LibraryError('导出不存在',404)
             if rec['status']=='preparing':raise LibraryError('导出仍在准备中',409)
             rec.update(status='expired',expired_by=actor,expired_at=_now())
             c.execute('UPDATE data_exports SET payload=? WHERE id=?',(self.db.encode(rec),eid))

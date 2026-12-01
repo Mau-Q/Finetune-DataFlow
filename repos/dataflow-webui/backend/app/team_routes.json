@@ -732,10 +732,22 @@
     "function": "review_detail"
   },
   {
+    "method": "DELETE",
+    "path": "/api/v1/team-data/reviews/{bid}",
+    "source": "app/api/v1/endpoints/team_data.py",
+    "function": "delete_review"
+  },
+  {
     "method": "POST",
     "path": "/api/v1/team-data/reviews/{bid}/close",
     "source": "app/api/v1/endpoints/team_data.py",
     "function": "close_review"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/team-data/reviews/{bid}/claim",
+    "source": "app/api/v1/endpoints/team_data.py",
+    "function": "claim_reviews"
   },
   {
     "method": "POST",
@@ -946,5 +958,29 @@
     "path": "/api/v1/training/start",
     "source": "app/api/v1/endpoints/model_training.py",
     "function": "start"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/visualization/analysis",
+    "source": "app/api/v1/endpoints/visualization.py",
+    "function": "visualization_analysis"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/visualization/datasets",
+    "source": "app/api/v1/endpoints/visualization.py",
+    "function": "visualization_datasets"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/visualization/drafts/{draft_id}/preview",
+    "source": "app/api/v1/endpoints/visualization.py",
+    "function": "visualization_draft_preview"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/visualization/sources/{dataset_id}/preview",
+    "source": "app/api/v1/endpoints/visualization.py",
+    "function": "visualization_source_preview"
   }
 ]

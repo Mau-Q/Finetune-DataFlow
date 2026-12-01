@@ -49,7 +49,8 @@
                             <div class="chart-block">
                                 <p class="chart-title">{{ local('Task Status Distribution') }}</p>
                                 <div class="chart-container" style="height: 220px;">
-                                    <canvas ref="pieCanvas"></canvas>
+                                    <canvas v-if="statusValues.some(value => value > 0)" ref="pieCanvas"></canvas>
+                                    <p v-else class="chart-empty">{{ local('No executions yet') }}</p>
                                 </div>
                             </div>
 
@@ -57,7 +58,8 @@
                             <div class="chart-block">
                                 <p class="chart-title">{{ local('Executor Type') }}</p>
                                 <div class="chart-container" style="height: 220px;">
-                                    <canvas ref="barCanvas"></canvas>
+                                    <canvas v-if="executorCounts.length" ref="barCanvas"></canvas>
+                                    <p v-else class="chart-empty">{{ local('No executions yet') }}</p>
                                 </div>
                             </div>
                         </div>
@@ -73,7 +75,8 @@
                                 <div v-for="(exec, i) in executions.slice(0, 15)" :key="i" class="exec-row">
                                     <div class="exec-status-dot" :style="{ background: statusColor(exec.status) }"></div>
                                     <div class="exec-info">
-                                        <router-link class="exec-id" :to="{path:'/m',query:{task:exec.task_id}}" :title="exec.task_id">{{ exec.name || exec.pipeline_name || pipelineNames[exec.pipeline_id] || exec.task_id }}</router-link>
+                                        <router-link v-if="canOpenWorkflow" class="exec-id" :to="{path:'/m',query:{task:exec.task_id}}" :title="exec.task_id">{{ exec.name || exec.pipeline_name || pipelineNames[exec.pipeline_id] || exec.task_id }}</router-link>
+                                        <span v-else class="exec-id" :title="exec.task_id">{{ exec.name || exec.pipeline_name || pipelineNames[exec.pipeline_id] || exec.task_id }}</span>
                                         <p class="exec-pipeline">{{ exec.task_id }} · {{ pipelineNames[exec.pipeline_id] || exec.pipeline_id || local('Custom') }}</p>
                                     </div>
                                     <span class="exec-badge" :style="{ background: statusBg(exec.status), color: statusColor(exec.status) }">
@@ -202,7 +205,10 @@
 </template>
 
 <script>
+import axios from 'axios'
 import { mapState } from 'pinia'
+import { markRaw } from 'vue'
+import { operationErrorMessage } from '@/components/manage/team/permissions'
 import { canonicalStatus, durationMs, averageDuration, terminalSuccessRate, statusLabel } from './metrics.js'
 import { useAppConfig } from '@/stores/appConfig'
 import { useTheme } from '@/stores/theme'
@@ -244,11 +250,13 @@ const STATUS_BG = {
     failed: 'rgba(255, 59, 48, 0.12)',
     cancelled: 'rgba(142, 142, 147, 0.12)'
 }
+const CHART_STATUSES = ['completed', 'running', 'failed', 'cancelled', 'queued']
 
 export default {
+    inject: { teamWorkspace: { default: null } },
     data() {
         return {
-            loading: false, error: '',
+            loading: false, error: '', chartActive: true,
             stats: {}, pipelineNames:{},
             executions: [],
             pieChart: null,
@@ -271,6 +279,18 @@ export default {
         }
     },
     computed: {
+        chartState() {
+            return this.chartActive && !this.loading ? [this.activeTab, this.theme] : null
+        },
+        statusValues() {
+            return CHART_STATUSES.map(status => this.stats[status] ?? 0)
+        },
+        executorCounts() {
+            return Object.entries(this.stats.by_executor_type ?? {}).filter(([, count]) => count > 0)
+        },
+        canOpenWorkflow() {
+            return !this.teamWorkspace || this.teamWorkspace.project.value?.permissions?.includes('workflow.view')
+        },
         ...mapState(useAppConfig, ['local']),
         ...mapState(useTheme, ['theme', 'gradient']),
         avgExecutionTime() { return averageDuration(this.executions) },
@@ -304,60 +324,61 @@ export default {
         }
     },
     watch: {
-        theme() {
-            this.$nextTick(() => {
-                this.renderPie()
-                this.renderBar()
-                this.renderTimeline()
-            })
-        },
-        activeTab() {
-            this.$nextTick(() => {
-                if (this.activeTab === 'performance') {
-                    this.renderTimeline()
-                }
-            })
+        chartState: {
+            flush: 'post',
+            handler: 'renderCharts'
         }
     },
     mounted() {
         this.fetchStats()
     },
+    activated() {
+        this.chartActive = true
+    },
+    deactivated() {
+        this.chartActive = false
+    },
     beforeUnmount() {
-        this.pieChart?.destroy()
-        this.barChart?.destroy()
-        this.timelineChart?.destroy()
+        this.destroyCharts()
     },
     methods: {
         statusLabel,
-        fetchStats() {
-            this.$api.pipelines.list_pipelines().then(response=>{if(response.code===200)this.pipelineNames=Object.fromEntries(response.data.map(p=>[p.id,p.name]))}).catch(()=>{})
-            if(this.loading)return
-            this.loading = true; this.error=''
-            Promise.all([
-                this.$api.tasks.get_task_stats(),
-                this.$api.tasks.list_executions()
-            ]).then(([statsRes, execRes]) => {
-                if(statsRes.code!==200 || execRes.code!==200)throw new Error(statsRes.message || execRes.message || '统计请求失败')
-                this.loading = false
-                if (statsRes.code === 200) {
-                    this.stats = {...statsRes.data,completed:statsRes.data.completed ?? statsRes.data.success ?? 0,queued:statsRes.data.queued ?? statsRes.data.pending ?? 0}
-                }
-                if (execRes.code === 200) {
-                    this.executions = execRes.data.map(e=>({...e,status:canonicalStatus(e.status)})).sort((a, b) => {
-                        const ta = a.started_at || a.created_at || ''
-                        const tb = b.started_at || b.created_at || ''
-                        return tb.localeCompare(ta)
-                    })
-                    this.analyzeOperators()
-                }
-                this.$nextTick(() => {
-                    this.renderPie()
-                    this.renderBar()
+        async fetchStats() {
+            if (this.loading) return
+            this.loading = true
+            this.error = ''
+            try {
+                const { data } = await axios.get('/api/v1/visualization/analysis')
+                if (!data.success) throw new Error(data.message || '统计请求失败')
+                const { stats, executions, pipeline_names } = data.data
+                this.stats = {...stats, completed: stats.completed ?? stats.success ?? 0, queued: stats.queued ?? stats.pending ?? 0}
+                this.pipelineNames = pipeline_names
+                this.executions = executions.map(e => ({...e, status: canonicalStatus(e.status)})).sort((a, b) => {
+                    const ta = a.started_at || a.created_at || ''
+                    const tb = b.started_at || b.created_at || ''
+                    return tb.localeCompare(ta)
                 })
-            }).catch((error) => {
-                this.error=error.message || '统计加载失败，请重试'
+                this.analyzeOperators()
+            } catch (error) {
+                this.error = operationErrorMessage(error, '统计加载失败，请重试')
+            } finally {
                 this.loading = false
-            })
+            }
+        },
+        destroyCharts() {
+            for (const key of ['pieChart', 'barChart', 'timelineChart']) {
+                this[key]?.destroy()
+                this[key] = null
+            }
+        },
+        renderCharts(state) {
+            this.destroyCharts()
+            if (state?.[0] === 'execution') {
+                this.renderPie()
+                this.renderBar()
+            } else if (state?.[0] === 'performance') {
+                this.renderTimeline()
+            }
         },
         analyzeOperators() {
             const operatorMap = new Map()
@@ -396,19 +417,16 @@ export default {
                 .sort((a, b) => b.executions - a.executions)
         },
         renderPie() {
-            this.pieChart?.destroy()
             if (!this.$refs.pieCanvas) return
-            const statuses = ['completed', 'running', 'failed', 'cancelled', 'queued']
-            const values = statuses.map(s => this.stats[s] ?? 0)
-            if (values.every(v => v === 0)) return
+            const statuses = CHART_STATUSES
 
             const isDark = this.theme === 'dark'
-            this.pieChart = new Chart(this.$refs.pieCanvas, {
+            this.pieChart = markRaw(new Chart(this.$refs.pieCanvas, {
                 type: 'doughnut',
                 data: {
                     labels: statuses.map(statusLabel),
                     datasets: [{
-                        data: values,
+                        data: this.statusValues,
                         backgroundColor: statuses.map(s => STATUS_COLORS[s] || 'rgba(200,200,200,0.5)'),
                         borderWidth: 2,
                         borderColor: isDark ? 'rgba(36,36,36,1)' : 'rgba(255,255,255,1)'
@@ -436,18 +454,17 @@ export default {
                         }
                     }
                 }
-            })
+            }))
         },
         renderBar() {
-            this.barChart?.destroy()
-            if (!this.$refs.barCanvas || !this.stats.by_executor_type) return
+            if (!this.$refs.barCanvas) return
             const isDark = this.theme === 'dark'
-            const types = Object.keys(this.stats.by_executor_type)
-            const values = types.map(t => this.stats.by_executor_type[t])
+            const types = this.executorCounts.map(([type]) => type)
+            const values = this.executorCounts.map(([, count]) => count)
             const tickColor = isDark ? 'rgba(245,245,245,0.85)' : 'rgba(0,0,0,0.7)'
             const gridColor = isDark ? 'rgba(200,200,200,0.1)' : 'rgba(120,120,120,0.1)'
 
-            this.barChart = new Chart(this.$refs.barCanvas, {
+            this.barChart = markRaw(new Chart(this.$refs.barCanvas, {
                 type: 'bar',
                 data: {
                     labels: types.map(t => ({operator:'算子',pipeline:'Pipeline',unknown:'未记录'}[t] || t)),
@@ -483,10 +500,9 @@ export default {
                         }
                     }
                 }
-            })
+            }))
         },
         renderTimeline() {
-            this.timelineChart?.destroy()
             if (!this.$refs.timelineCanvas) return
             
             const isDark = this.theme === 'dark'
@@ -510,7 +526,7 @@ export default {
             const tickColor = isDark ? 'rgba(245,245,245,0.85)' : 'rgba(0,0,0,0.7)'
             const gridColor = isDark ? 'rgba(200,200,200,0.1)' : 'rgba(120,120,120,0.1)'
             
-            this.timelineChart = new Chart(this.$refs.timelineCanvas, {
+            this.timelineChart = markRaw(new Chart(this.$refs.timelineCanvas, {
                 type: 'line',
                 data: {
                     labels: last24.map(h => `${h}:00`),
@@ -559,7 +575,7 @@ export default {
                         }
                     }
                 }
-            })
+            }))
         },
         getLastNHours(n) {
             const hours = []
@@ -856,6 +872,13 @@ export default {
         .chart-container {
             position: relative;
             width: 100%;
+        }
+
+        .chart-empty {
+            height: 100%;
+            display: grid;
+            place-items: center;
+            opacity: 0.65;
         }
     }
 

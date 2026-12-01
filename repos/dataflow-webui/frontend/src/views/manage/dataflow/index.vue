@@ -150,6 +150,7 @@ import { buildSnakeLayout } from '@/hooks/dataflow/useAutoLayout'
 import { checkPipeline } from '@/hooks/dataflow/preflight'
 import { readWorkspaceState, writeWorkspaceState } from '@/hooks/dataflow/workspaceState'
 import { terminalStatuses } from '@/hooks/dataflow/executionProgress'
+import { operationErrorMessage, requireProjectPermissions } from '@/components/manage/team/permissions'
 import ExecutionProgress from '@/components/manage/mainFlow/panels/ExecutionProgress.vue'
 
 import mainFlow from '@/components/manage/mainFlow/index.vue'
@@ -173,6 +174,7 @@ import axios from '@/axios/config'
 import http from 'axios'
 
 export default {
+    inject: { teamWorkspace: { default: null } },
     setup(){
         const state=useVueFlow('df-main-flow')
         useUnsavedChanges(vm=>vm.canvasDirty && !vm.persistWorkspace(),vm=>{vm.canvasBaseline='';vm.canvasEdited=false})
@@ -401,6 +403,11 @@ export default {
         window.removeEventListener('pagehide', this.persistWorkspace)
     },
     methods: {
+        loadAllowedDatasets() {
+            if (!this.teamWorkspace || this.teamWorkspace.project.value?.permissions?.includes('sources.view')) {
+                return this.getDatasets()
+            }
+        },
         scheduleWorkspaceSave() { if (this.workspaceRestoring || this.loadingPlatform || this.loadingLinkedPipeline) return; clearTimeout(this.uiSaveTimer); this.uiSaveTimer = setTimeout(() => this.persistWorkspace(), 600) },
         persistWorkspace() {
             if (this.workspaceRestoring || this.isMM || this.loadingPlatform || this.loadingLinkedPipeline) return
@@ -414,7 +421,7 @@ export default {
             if (!saved?.nodes?.length && !saved?.taskId) { await this.$nextTick(); this.markCanvasSaved(); return }
             this.workspaceRestoring = true
             try {
-                await Promise.all([this.getDatasets(), this.getOperators('zh')])
+                await Promise.all([this.loadAllowedDatasets(), this.getOperators('zh')])
                 if (saved.pipeline?.id) {
                     const response = await this.$api.pipelines.get_pipeline(saved.pipeline.id)
                     if (!response.success) throw new Error('保存的流程已不可用，请重新选择。')
@@ -439,6 +446,7 @@ export default {
             finally { this.workspaceRestoring = false }
         },
         async addOperator(operator) {
+            if (!requireProjectPermissions(this, 'workflow.edit')) return
             const nodeId = await this.$refs.canvas.addOperator(operator)
             await this.autoLayoutPipeline()
             this.$refs.canvas.inspectOperator(nodeId)
@@ -540,7 +548,7 @@ export default {
                 this.clearExecution()
                 this.sourceDatabase = null
                 if (workflow === 'text') {
-                    await Promise.all([this.getDatasets(), this.getOperators('zh'), this.getPipelines()])
+                    await Promise.all([this.loadAllowedDatasets(), this.getOperators('zh'), this.getPipelines()])
                     if (this.$route.fullPath !== targetRoute) return
                     const saved = this.pipelines.find(p => p.tags?.includes('platform-text'))
                     if (id || saved) await this.loadLinkedPipeline(id || saved.id)
@@ -574,7 +582,7 @@ export default {
         },
         openInputSettings() {
             if (this.isMM) this.$router.push({path:'/m/multimodal',query:{config:this.mmRecord?.id}})
-            else this.show.dataset = true
+            else if (requireProjectPermissions(this, 'workflow.edit', 'sources.view')) this.show.dataset = true
         },
         async saveMM() {
             try {
@@ -599,7 +607,7 @@ export default {
             if (this.loadingLinkedPipeline) return
             this.loadingLinkedPipeline = true
             try {
-                await Promise.all([this.getDatasets(), this.getOperators('zh'), this.getPipelines()])
+                await Promise.all([this.loadAllowedDatasets(), this.getOperators('zh'), this.getPipelines()])
                 const response = await this.$api.pipelines.get_pipeline(id)
                 if (!response.success) throw new Error(response.message)
                 this.currentPipeline = response.data
@@ -677,6 +685,7 @@ export default {
             }
         },
         confirmDataset(dataset, refresh = false) {
+            if (!refresh && !requireProjectPermissions(this, 'workflow.edit', 'sources.view')) return
             if(!refresh)this.markCanvasEdited()
             this.sourceDatabase = dataset
             this.show.dataset = false
@@ -770,6 +779,7 @@ export default {
             return nodeOperators
         },
         async handleSaveClick() {
+            if (!requireProjectPermissions(this, 'workflow.edit')) return false
             if (this.isMM) return await this.saveMM()
             if (!this.currentPipeline || !this.currentPipeline.id) {
                 this.show.pipelinePanel = true
@@ -839,17 +849,18 @@ export default {
                         })
                         return true
                     }
-                    this.$barWarning(res.message || this.local('Pipeline update failed'), {status:'error'})
+                    this.$barWarning(operationErrorMessage(res, this.local('Pipeline update failed')), {status:'error'})
                     return false
                 })
                 .catch((err) => {
-                    this.$barWarning(this.local('Pipeline update failed'), {
+                    this.$barWarning(operationErrorMessage(err, this.local('Pipeline update failed')), {
                         status: 'error'
                     })
                     return false
                 })
         },
         async addPipeline(name) {
+            if (!requireProjectPermissions(this, 'workflow.edit')) return
             if (!this.sourceDatabase) {
                 this.$barWarning(this.local('Please select a dataset'), {
                     status: 'warning'
@@ -877,7 +888,7 @@ export default {
                     await this.getPipelines()
                     this.markCanvasSaved()
                     this.$barWarning(this.local('Pipeline has been created'), {status:'correct'})
-                } catch (e) { this.$barWarning(e.message, {status:'warning'}) }
+                } catch (e) { this.$barWarning(operationErrorMessage(e, '创建 Pipeline 失败'), {status:'warning'}) }
                 return
             }
             return await this.$api.pipelines
@@ -908,11 +919,11 @@ export default {
                         this.resumeRunAfterSave()
                         this.show.pipelinePanel = false
                     } else {
-                        this.$barWarning(res.message || this.local('Pipeline update failed'), {status: 'error'})
+                        this.$barWarning(operationErrorMessage(res, '创建 Pipeline 失败'), {status: 'error'})
                     }
                 })
                 .catch((err) => {
-                    this.$barWarning(err?.message || this.local('Pipeline update failed'), {status: 'error'})
+                    this.$barWarning(operationErrorMessage(err, '创建 Pipeline 失败'), {status: 'error'})
                 })
         },
         async executePipeline(runOptions) {
@@ -948,7 +959,7 @@ export default {
                     }
                 })
                 .catch((err) => {
-                    this.$barWarning(err?.response?.data?.message || err?.message || this.local('Pipeline execution failed'), {
+                    this.$barWarning(operationErrorMessage(err, this.local('Pipeline execution failed')), {
                         status: 'error'
                     })
                     this.lock.running = true
@@ -956,6 +967,7 @@ export default {
         },
         async openRunConfirm() {
             if (this.runPreparing || this.show.runConfirm || this.pendingRun) return
+            if (!requireProjectPermissions(this, 'workflow.edit', 'workflow.run')) return
             if (!this.lock.running) { this.$barWarning(this.local('Please wait for the previous pipeline to finish'), {status:'warning'}); return }
             if (this.isMM) { this.$barWarning('图片流程当前未启用运行', {status:'warning'}); return }
             this.runPreparing = true
@@ -965,7 +977,7 @@ export default {
                 const saved = await this.handleSaveClick()
                 if (saved) this.show.runConfirm = true
                 else if (this.show.pipelinePanel) this.pendingRun = true
-            } catch(e) { this.$barWarning(e.message, {status:'error'}) }
+            } catch(e) { this.$barWarning(operationErrorMessage(e, this.local('Pipeline execution failed')), {status:'error'}) }
             finally { this.runPreparing = false }
         },
         resumeRunAfterSave() {
@@ -975,10 +987,11 @@ export default {
         },
         async handleRunClick(runOptions) {
             if (!this.lock.running) return
+            if (!requireProjectPermissions(this, 'workflow.run')) return
             this.lock.running = false
             // Pipeline was saved before opening the single run-settings dialog.
             try { await this.executePipeline(runOptions) }
-            catch(e) { this.lock.running = true; this.$barWarning(e.message, {status:'error'}) }
+            catch(e) { this.lock.running = true; this.$barWarning(operationErrorMessage(e, this.local('Pipeline execution failed')), {status:'error'}) }
         },
         showExecDetails(pipeline_idx) {
             if (!this.executionInfo.task_id) return
@@ -1119,6 +1132,7 @@ export default {
             }, 3000)
         },
         stopExecution() {
+            if (!requireProjectPermissions(this, 'workflow.run')) return
             if (!this.currentPipeline || !this.currentPipeline.config) return
             if (!this.executionInfo.task_id) return
             if (!['running','pending','queued','initializing'].includes(this.execution.status)) {
@@ -1134,8 +1148,10 @@ export default {
                     this.$barWarning(this.local('Pipeline execution stopped'), {
                         status: 'correct'
                     })
+                } else {
+                    this.$barWarning(operationErrorMessage(res, '停止失败，请重试'), {status:'error'})
                 }
-            }).catch(error=>this.$barWarning(error.message || '停止失败，请重试', {status:'error'})).finally(()=>{this.stopping=false})
+            }).catch(error=>this.$barWarning(operationErrorMessage(error, '停止失败，请重试'), {status:'error'})).finally(()=>{this.stopping=false})
         },
         onConnect(connection) {
             if (this.isMM) { this.$barWarning('MM 模板步骤顺序固定，请在参数面板修改字段绑定', {status:'warning'}); return }

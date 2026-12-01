@@ -32,28 +32,59 @@ def read_input(storage, input_key, *output_keys):
 
 @OPERATOR_REGISTRY.register()
 class MinerU4PDFParser(OperatorABC):
-    def __init__(self, mineru_script: str, output_dir: str, tier: str = "standard", timeout_seconds: int = 900):
+    def __init__(self, mineru_script: str, output_dir: str, tier: str = "standard", timeout_seconds: int = 900,
+                 api_url: str = ""):
         super().__init__()
         self.script = Path(mineru_script).expanduser().resolve(strict=True)
         self.output_dir = Path(output_dir).expanduser().resolve()
-        if tier not in {"basic", "standard", "advanced"}:
-            raise ValueError("MinerU tier must be basic, standard or advanced")
+        if tier not in {"basic", "standard"}:
+            raise ValueError("This local adapter supports basic or standard tier")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         self.tier, self.timeout_seconds = tier, timeout_seconds
+        self.api_url = api_url.strip().rstrip("/")
 
     @staticmethod
     def get_desc(lang: str = "zh"):
-        return ("通过独立环境运行 MinerU 4；保存 PDF 快照、SHA-256、结构化 ZIP 和解析日志。输入 source_path，输出 parsed_document。"
+        return ("使用本地MinerU或远程API解析PDF；设置api_url时仅调用远程服务，保留快照、结构化结果和解析日志。输入 source_path，输出 parsed_document。"
                 if lang == "zh" else "Run MinerU 4 in its isolated environment; retain PDF snapshot, SHA-256, structured ZIP and log.")
 
     def run(self, storage: DataFlowStorage, input_key: str = "source_path", output_key: str = "parsed_document"):
         frame = read_input(storage, input_key, output_key)
         results = []
-        for value in frame[input_key]:
+        wrapper_hash = sha256(self.script)
+        for index, value in enumerate(frame[input_key], 1):
             source = Path(value).expanduser().resolve(strict=True)
             if source.suffix.lower() != ".pdf" or not source.is_file():
                 raise ValueError(f"Expected a local PDF: {source}")
+            source_hash = sha256(source)
+            # Reuse only completed artifacts whose content and wrapper hashes match.
+            cached = None
+            for manifest in sorted(self.output_dir.glob("*/manifest.json")):
+                try:
+                    item = json.loads(manifest.read_text())
+                    if (item["document_id"] != source_hash or item["tier"] != self.tier
+                            or item["wrapper_sha256"] != wrapper_hash):
+                        continue
+                    snapshot_path = Path(item["snapshot_path"]).resolve()
+                    archive_path = Path(item["archive_path"]).resolve()
+                    if not (snapshot_path.is_relative_to(self.output_dir) and archive_path.is_relative_to(self.output_dir)):
+                        continue
+                    if sha256(snapshot_path) != item["document_id"] or sha256(archive_path) != item["archive_sha256"]:
+                        continue
+                    with zipfile.ZipFile(archive_path) as bundle:
+                        doc = json.loads(bundle.read("structured_content.json"))
+                    if (doc.get("is_full_document") is not True or not doc.get("pages")
+                            or not str(doc.get("metadata", {}).get("producer", {}).get("version", "")).startswith("4.")):
+                        continue
+                    cached = {**item, "source_path": str(source), "reused_completed_parse": True}
+                    break
+                except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                    continue
+            if cached:
+                results.append(cached)
+                print(f"MinerU [{index}/{len(frame)}] cache hit: {source.name}", flush=True)
+                continue
             run_dir = self.output_dir / uuid.uuid4().hex
             run_dir.mkdir(parents=True, exist_ok=False)
             snapshot = run_dir / "source.pdf"
@@ -62,11 +93,17 @@ class MinerU4PDFParser(OperatorABC):
             archive = run_dir / "parsed.zip"
             log_path = run_dir / "parse.log"
             command = [str(self.script), "parse", str(snapshot), "-o", str(archive), "--format", "zip", "--tier", self.tier]
+            remote_info = {}
+            print(f"MinerU [{index}/{len(frame)}] {'remote API' if self.api_url else 'local'}: {source.name}", flush=True)
             with log_path.open("w") as log:
-                try:
-                    subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=self.timeout_seconds)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                    raise RuntimeError(f"MinerU parsing failed; see {log_path}") from exc
+                if self.api_url:
+                    from paper_dataflow.research_sft.mineru_api import parse_pdf
+                    remote_info = parse_pdf(self.api_url, snapshot, archive, self.tier, self.timeout_seconds, log)
+                else:
+                    try:
+                        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=self.timeout_seconds)
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                        raise RuntimeError(f"MinerU parsing failed; see {log_path}") from exc
             with zipfile.ZipFile(archive) as bundle:
                 document = json.loads(bundle.read("structured_content.json"))
             producer = document.get("metadata", {}).get("producer", {})
@@ -78,7 +115,8 @@ class MinerU4PDFParser(OperatorABC):
                 "document_id": document_id, "source_path": str(source), "snapshot_path": str(snapshot),
                 "archive_path": str(archive), "archive_sha256": sha256(archive),
                 "producer": producer, "tier": self.tier, "log_path": str(log_path),
-                "wrapper_sha256": sha256(self.script),
+                "wrapper_sha256": wrapper_hash,
+                **remote_info,
             }
             (run_dir / "manifest.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             results.append(result)

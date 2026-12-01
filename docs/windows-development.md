@@ -35,7 +35,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\webui-windows.ps1 -Action Foreground
 ```
 
-打开 <http://127.0.0.1:8001/>。默认自动创建并复用“本地开发者”和“默认工作区”。现有管理员不会被修改。Python 环境位于 `.venv`，与 Mac 的 `.venvs/dataflow` 分开；不要从 Mac 复制这两个目录。
+首次使用或从免密码版本升级时，在 PowerShell 运行 `.\scripts\webui-windows.ps1 -Action InitializeAdmin` 设置 `admin` 密码。已有管理员则沿用原账号。打开 <http://127.0.0.1:8001/> 登录。Windows Python 环境位于 `.venv`，与 Mac 的 `.venvs/dataflow` 分开。
 
 安装过程从本地 Core 源码和 WebUI 依赖构建，不安装可选 Langkit，不下载大模型。可选 MinerU、MM、远程 Linux/GPU 训练不是本次 Windows 本机 UI 验收的一部分。真实生成需要你在自己的 WebUI 配置模型 API。
 
@@ -63,7 +63,7 @@ npm run dev
 
 打开 Vite 打印的本机地址。默认代理到 `http://127.0.0.1:8001`，可用 `DATAFLOW_DEV_BACKEND` 修改代理目标。修改后端 Python 后，在无运行任务时 Ctrl+C 停止并重新启动；只刷新浏览器不会重新加载项目进程。
 
-需要普通登录时增加 `-RequireLogin`。点击“退出”会停留在登录页，不会立即自动进入；“进入本地工作区”按钮可恢复开发身份。自动登录开关只由本机开发启动入口设置，LAN 部署入口默认关闭。开发模式拒绝非回环连接和外部 Host。
+本机与局域网入口统一使用账号密码登录。退出后回到登录页。本机入口仅接受回环连接和对应的 Host。
 
 后台操作：
 
@@ -78,8 +78,8 @@ npm run dev
 
 ## 验收顺序
 
-1. 首次访问直接进入画布，侧边栏显示“本地开发者”；刷新后身份和工作区保持。
-2. 退出后刷新仍停留登录页，点击“进入本地工作区”可再次进入。
+1. 首次访问显示登录页。使用终端初始化的 `admin` 登录后，确认默认工作区可访问，刷新后保持会话。
+2. 退出并刷新，确认页面停留在登录页，重新输入账号密码即可登录。
 3. 浏览算子库，添加算子、编辑参数、保存并重新打开流程；打开数据集、任务和人工评测页面。
 4. 使用 Windows 原生选择器选择文件及文件夹，检查含中文和空格的本地路径；取消选择不报错。
 5. 导入 `repos/dataflow-webui/examples/representative-training/text-one.jsonl`，配置你自己的 API，为每个模型节点绑定服务。

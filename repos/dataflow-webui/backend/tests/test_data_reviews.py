@@ -22,6 +22,40 @@ def decision(item,**extras):
     return dict(version=item['version'],request_id='decision',scores={'correctness':5,'support':5,'usability':5},conclusion='pass',**extras)
 
 
+def test_create_looks_up_shared_task_once(setup, tmp_path):
+    lib,_,body,_=setup
+    source=tmp_path/'input.jsonl';source.write_text('{"text":"source"}\n')
+    from app.services.data_library import _hash
+    class Tasks:
+        calls=0
+        def get(self, task_id):
+            self.calls+=1
+            return {'pipeline_config':{'execution_options':{'input_snapshot':{'path':str(source),'sha256':_hash(source.read_bytes())}}}}
+    tasks=Tasks()
+    with lib._writing():
+        draft=lib._get('drafts',body['source'])
+        draft['sample_sources']={sid:[{'task_id':'same-task'}] for sid in draft['sample_ids']}
+        lib.db.put('drafts',draft)
+    service=DataReviews(lib,tasks)
+    batch=service.create(dict(body,count=3,request_id='cached'),'dev')
+    assert tasks.calls==1
+    assert all(len(item['context'])==1 for item in service.detail(batch['id'],'dev',['develop'])['items'])
+
+
+def test_bulk_claim_is_atomic_and_respects_permissions(setup):
+    _,service,_,batch=setup
+    bid=batch['id']
+    with pytest.raises(LibraryError):service.claim_many(bid,1,'outsider',['review'])
+    with pytest.raises(LibraryError):service.claim_many(bid,0,'r1',['review'])
+    with ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda user: service.claim_many(bid,2,user,['review']),['r1','r2']))
+    claimed=[iid for result in results for iid in result['claimed']]
+    assert len(claimed)==len(set(claimed))==2
+    items=service.detail(bid,'dev',['develop'])['items']
+    assert all(i['status']=='claimed' and i['owner'] in ('r1','r2') for i in items)
+    assert service.claim_many(bid,2,'r1',['review'])['count']==0
+
+
 def test_frozen_reproducible_members_and_atomic_claim(setup):
     lib,s,body,b=setup
     assert s.create(body,'dev')['id']==b['id']
@@ -39,6 +73,46 @@ def test_frozen_reproducible_members_and_atomic_claim(setup):
     owner=next(x for x in r if x!=409);claimed=s.detail(b['id'],owner,['review'])['items'][0]
     s.action(b['id'],i['id'],'release',{'version':claimed['version'],'reason':'reassign'},'dev',['develop'])
     with pytest.raises(LibraryError):s.action(b['id'],i['id'],'submit',decision(claimed),owner,['review'])
+
+
+def test_delete_unreviewed_batch_removes_items_and_context(setup):
+    _,service,_,batch=setup
+    bid=batch['id']
+    item=service.detail(bid,'r1',['review'])['items'][0]
+    item=service.action(bid,item['id'],'claim',{'version':item['version']},'r1',['review'])
+    service.action(bid,item['id'],'release',{'version':item['version'],'reason':'本人释放'},'r1',['review'])
+    with pytest.raises(LibraryError) as forbidden:
+        service.delete(bid,'r1',['review'],batch['version'])
+    assert forbidden.value.status==403
+    with pytest.raises(LibraryError) as stale:
+        service.delete(bid,'dev',['develop'],batch['version']+1)
+    assert stale.value.status==409
+    assert service.delete(bid,'dev',['develop'],batch['version'])=={'deleted':bid}
+    with service.db.reading() as c:
+        assert not c.execute('SELECT 1 FROM review_items WHERE batch=?',(bid,)).fetchone()
+        assert not c.execute('SELECT 1 FROM review_context WHERE batch=?',(bid,)).fetchone()
+    assert not service.list('dev',['develop'])
+
+
+def test_delete_preserves_submitted_reviews_and_exports(setup):
+    _,service,body,batch=setup
+    item=service.detail(batch['id'],'r1',['review'])['items'][0]
+    item=service.action(batch['id'],item['id'],'claim',{'version':item['version']},'r1',['review'])
+    service.action(batch['id'],item['id'],'submit',decision(item),'r1',['review'])
+    with pytest.raises(LibraryError) as reviewed:
+        service.delete(batch['id'],'dev',['develop'],batch['version'])
+    assert reviewed.value.status==409
+    assert service.detail(batch['id'],'dev',['develop'])['summary']['submitted']==1
+    submitted=service.detail(batch['id'],'dev',['develop'])['items'][0]
+    service.action(batch['id'],submitted['id'],'reopen',{'version':submitted['version'],'reason':'重新核对'},'dev',['develop'])
+    with pytest.raises(LibraryError):
+        service.delete(batch['id'],'dev',['develop'],batch['version'])
+    other=service.create(dict(body,request_id='exported'),'dev')
+    with service.db.transaction() as c:
+        c.execute('INSERT INTO data_exports VALUES(?,?,?)',('export_fixture','fixture',service.db.encode({'batch':other['id']})))
+    with pytest.raises(LibraryError) as exported:
+        service.delete(other['id'],'dev',['develop'],other['version'])
+    assert exported.value.status==409
 
 
 def test_revision_conflict_validation_idempotency_and_history(setup):

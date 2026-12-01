@@ -68,6 +68,11 @@ export default {
             }
         },
         {
+            path: 'team-management',
+            component: () => AsyncLoad(() => import('@/components/manage/team/TeamManagement.vue')),
+            meta: { title: '成员与权限' }
+        },
+        {
             path: 'analysis',
             component: () => AsyncLoad(() => import('@/views/manage/analysis/index.vue')),
             meta: {

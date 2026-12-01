@@ -43,6 +43,7 @@ def identity(request):
 @router.get('/reviews')
 def list_reviews(request:Request):
     user,roles=identity(request)
+    if 'reviews.export' in roles:roles=[*roles,'develop']
     return call(reviews().list,user,roles)
 
 
@@ -59,10 +60,22 @@ def review_detail(bid:str,request:Request):
     return call(reviews().detail,bid,user,roles)
 
 
+@router.delete('/reviews/{bid}')
+async def delete_review(bid:str,request:Request):
+    user,roles=identity(request)
+    return call(reviews().delete,bid,user,roles,(await object_body(request)).get('version'))
+
+
 @router.post('/reviews/{bid}/close')
 async def close_review(bid:str,request:Request):
     user,roles=identity(request);body=await object_body(request)
     return call(reviews().close,bid,user,roles,body.get('version'))
+
+
+@router.post('/reviews/{bid}/claim')
+async def claim_reviews(bid:str,request:Request):
+    user,roles=identity(request);body=await object_body(request)
+    return call(reviews().claim_many,bid,body.get('count'),user,roles)
 
 
 @router.post('/reviews/{bid}/derive')
@@ -98,15 +111,15 @@ def exports():
 @router.get('/exports')
 def list_exports(request:Request):
     user,roles=identity(request)
-    if not set(roles)&{'manage','develop'}:raise HTTPException(403,'需要开发权限')
-    return call(exports().list)
+    return call(exports().list,roles)
 
 
 @router.post('/exports/preview')
 async def preview_export(request:Request):
     user,roles=identity(request)
-    if not set(roles)&{'manage','develop'}:raise HTTPException(403,'需要开发权限')
-    return call(exports().preview,await object_body(request),user,roles)
+    body=await object_body(request)
+    if not exports().allowed(body.get('format'),roles):raise HTTPException(403,'未获此格式的导出权限')
+    return call(exports().preview,body,user,roles)
 
 
 @router.post('/exports')
@@ -120,8 +133,7 @@ async def create_export(request:Request):
 def download_export(eid:str,request:Request):
     from fastapi.responses import FileResponse
     user,roles=identity(request)
-    if not set(roles)&{'manage','develop'}:raise HTTPException(403,'需要开发权限')
-    path=call(exports().download,eid)
+    path=call(exports().download,eid,roles)
     return FileResponse(path,filename=path.name)
 
 
@@ -139,7 +151,9 @@ def review_context(bid:str,iid:str,cid:str,request:Request):
     if not path.is_file() or _hash(path.read_bytes())!=row[1]:raise HTTPException(409,'固定来源文件已缺失或变化')
     # Text/JSON are rendered as plain text; HTML/SVG and active formats are attachments.
     mime='application/pdf' if path.suffix.lower()=='.pdf' else 'text/plain; charset=utf-8'
-    return FileResponse(path,filename=row[2],media_type=mime,content_disposition_type='inline',headers={'Content-Security-Policy':'sandbox','X-Content-Type-Options':'nosniff'})
+    headers={'X-Content-Type-Options':'nosniff'}
+    if mime!='application/pdf':headers['Content-Security-Policy']='sandbox'
+    return FileResponse(path,filename=row[2],media_type=mime,content_disposition_type='inline',headers=headers)
 
 
 @router.get('/drafts/{draft_id}/review-status')

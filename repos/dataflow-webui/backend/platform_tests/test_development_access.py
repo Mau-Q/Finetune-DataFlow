@@ -1,4 +1,4 @@
-"""Development identity and real loopback-worker checks, also run on Windows CI."""
+"""Password login and real loopback-worker checks, also run on Windows CI."""
 import asyncio
 import os
 from pathlib import Path
@@ -15,63 +15,39 @@ from app.team_gateway import create_gateway
 
 
 class DevelopmentTests(unittest.TestCase):
-    def test_local_identity_logout_and_existing_accounts(self):
+    def test_local_mode_requires_password_and_exposes_only_initialized_admin(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            app = create_gateway(root/'state', workers=EmptyWorkers(), secure=False,
-                                 development=True, workspace=root/'workspace')
+            app = create_gateway(root/'state', workers=EmptyWorkers(), secure=False, local_mode=True)
             store = app.state.store
-            owner = store.initialize('owner', 'isolated-owner-password', root/'workspace')
             with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1234)) as client:
                 client.headers['Origin'] = 'http://127.0.0.1'
-                self.assertTrue(client.get('/team/status').json()['development'])
-                self.assertEqual(client.get('/team/me').status_code, 401)
-                first = client.post('/team/dev-login').json()
-                identity = client.get('/team/me').json()
-                self.assertEqual(identity['id'], 'local-development')
-                self.assertNotEqual(identity['id'], owner)
-                self.assertEqual(identity['project'], 'default')
-                client.headers['X-CSRF-Token'] = first['csrf']
-                self.assertEqual(client.post('/team/logout').status_code, 200)
-                self.assertEqual(client.get('/team/me').status_code, 401)
-                self.assertEqual(client.post('/team/dev-login').status_code, 200)
-                with store.tx() as db:
-                    self.assertEqual(db.execute('SELECT count(*) FROM users').fetchone()[0], 2)
-                    self.assertEqual(db.execute('SELECT count(*) FROM projects').fetchone()[0], 1)
-                    self.assertEqual(db.execute('SELECT enabled FROM users WHERE id=?', (owner,)).fetchone()[0], 1)
-
-    def test_fresh_workspace_and_disabled_development(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            app = create_gateway(root/'state', workers=EmptyWorkers(), secure=False,
-                                 development=True, workspace=root/'workspace')
-            with TestClient(app, base_url='http://localhost', client=('127.0.0.1', 1)) as client:
+                self.assertTrue(client.get('/team/status').json()['local'])
                 self.assertFalse(client.get('/team/status').json()['initialized'])
-                self.assertEqual(client.post('/team/dev-login', headers={'Origin':'http://localhost'}).status_code, 200)
-                self.assertEqual(client.get('/team/me').json()['projects'][0]['name'], '默认工作区')
-            app = create_gateway(root/'other', workers=EmptyWorkers(), secure=False, development=False)
-            with TestClient(app) as client:
-                self.assertEqual(client.post('/team/dev-login', headers={'Origin':'http://testserver'}).status_code, 404)
-
-    def test_development_session_cannot_cross_into_normal_mode(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            app = create_gateway(root/'state', workers=EmptyWorkers(), secure=False,
-                                 development=True, workspace=root/'workspace')
-            token, _ = app.state.store.development_login(root/'workspace')
-            regular = create_gateway(root/'state', workers=EmptyWorkers(), secure=False, development=False)
-            with TestClient(regular) as client:
-                client.cookies.set('df_session', token)
+                self.assertEqual(client.get('/team/me').status_code, 401)
+                self.assertIn(client.post('/team/dev-login').status_code, {404,405})
+                password = 'isolated-owner-password'
+                owner = store.initialize('admin', password, root/'workspace')
+                self.assertTrue(client.get('/team/status').json()['initialized'])
+                signed_in = client.post('/team/login', json={'name':'admin','password':password})
+                self.assertEqual(signed_in.status_code, 200)
+                identity = client.get('/team/me').json()
+                self.assertEqual(identity['id'], owner)
+                self.assertEqual(identity['admin'], 1)
+                self.assertEqual(identity['projects'][0]['id'], 'default')
+                self.assertEqual([account['name'] for account in client.get('/team/users').json()], ['admin'])
+                client.headers['X-CSRF-Token'] = signed_in.json()['csrf']
+                self.assertEqual(client.post('/team/logout').status_code, 200)
                 self.assertEqual(client.get('/team/me').status_code, 401)
 
     def test_remote_host_and_foreign_origin_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
-            app = create_gateway(temp, workers=EmptyWorkers(), secure=False, development=True)
+            app = create_gateway(temp, workers=EmptyWorkers(), secure=False, local_mode=True)
             for peer, host in [('192.168.1.9','127.0.0.1'), ('127.0.0.1','evil.example')]:
                 with TestClient(app, base_url='http://'+host, client=(peer, 1)) as client:
                     self.assertEqual(client.get('/team/status').status_code, 403)
             with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1)) as client:
-                self.assertEqual(client.post('/team/dev-login', headers={'Origin':'http://evil.example'}).status_code, 403)
+                self.assertEqual(client.post('/team/login', json={}, headers={'Origin':'http://evil.example'}).status_code, 403)
 
     def test_worker_rejects_direct_access(self):
         app = FastAPI()
