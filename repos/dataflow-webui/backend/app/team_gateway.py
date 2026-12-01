@@ -184,7 +184,7 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
     @app.get('/team/me')
     def me(request:Request):
         user=actor(request)
-        return dict(user,projects=store.projects(user['id']))
+        return dict(user, projects=store.projects(user['id']), permission_groups=GROUPS)
 
     @app.post('/team/logout')
     def logout(request:Request):

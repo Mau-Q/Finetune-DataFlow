@@ -86,6 +86,9 @@ def test_created_user_gets_only_granted_project_permissions(tmp_path):
         account_record = created.json()
         account = login(member,'member')
         assert account['admin'] == 0
+        assert account['name'] == 'member'
+        assert account['permission_groups']['协作与人工测评']['reviews.participate'] == '参与评测'
+        assert member.get('/team/permissions').status_code == 403
         assert set(account['projects'][0]['permissions']) == set(grants)
         member.headers['X-Project-ID'] = 'default'
         assert member.get('/api/v1/library/drafts').status_code == 200
@@ -109,7 +112,7 @@ def test_create_user_and_update_multiple_projects_atomically(tmp_path):
         second = owner.post('/team/projects', json={'name': '第二个项目'}).json()['id']
         initial = [
             {'project': 'default', 'permissions': ['reviews.participate']},
-            {'project': second, 'permissions': ['datasets.view']},
+            {'project': second, 'permissions': ['datasets.edit']},
         ]
         create_path = '/team/users'
         assert owner.post(create_path, json={'name': 'reviewer', 'password': PASS, 'admin': True}).status_code == 400
@@ -121,7 +124,8 @@ def test_create_user_and_update_multiple_projects_atomically(tmp_path):
         result = created.json()
         account = login(member, 'reviewer')
         assert {p['id']: p['permissions'] for p in account['projects']} == {
-            entry['project']: entry['permissions'] for entry in initial
+            'default': ['reviews.participate'],
+            second: ['datasets.edit', 'datasets.view'],
         }
         path = f"/team/users/{result['user_id']}/project-grants"
         changes = [

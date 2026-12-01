@@ -4,7 +4,7 @@
             <div>
                 <small v-if="project">{{ project.name }}</small>
                 <h1>{{ user.admin || canAudit ? '成员与权限' : '我的账号' }}</h1>
-                <p>{{ user.admin ? '管理成员、项目授权、权限模板和关键操作记录。' : canAudit ? '查看项目操作记录。' : '管理你的登录密码。' }}</p>
+                <p>{{ user.admin ? '管理成员、项目授权、权限模板和关键操作记录。' : '查看账号信息和各项目的权限。' }}</p>
             </div>
             <div class="actions" v-if="user.admin || canAudit">
                 <button type="button" :disabled="busy" @click="refresh">刷新</button>
@@ -98,14 +98,44 @@
             </div>
         </template>
 
-        <section v-if="tab === 'security'" class="card security">
-            <h2>修改我的密码</h2>
-            <form @submit.prevent="changePassword">
-                <label>当前密码<input v-model="currentPassword" type="password" autocomplete="current-password" required /></label>
-                <label>新密码<input v-model="newPassword" type="password" autocomplete="new-password" minlength="12" required /></label>
-                <button class="primary" :disabled="busy">保存并重新登录</button>
-            </form>
-        </section>
+        <div v-if="tab === 'security'" :class="{ 'account-layout': !user.admin }">
+            <section v-if="!user.admin" class="card account-profile">
+                <span class="account-avatar" aria-hidden="true">{{ accountInitial }}</span>
+                <div>
+                    <h2>账号名称</h2>
+                    <p>{{ user.name }}</p>
+                </div>
+            </section>
+
+            <section v-if="!user.admin" class="card account-permissions">
+                <h2>项目权限</h2>
+                <p v-if="!accountProjects.length" class="account-empty">暂无项目授权，请联系管理员分配权限。</p>
+                <article v-for="entry in accountProjects" :key="entry.id" class="account-project">
+                    <div class="account-project-title">
+                        <h3>{{ entry.name }}</h3>
+                        <span v-if="entry.id === project?.id" class="tag accent">当前项目</span>
+                    </div>
+                    <dl v-if="entry.groups.length" class="account-grants">
+                        <div v-for="group in entry.groups" :key="group.name">
+                            <dt>{{ group.name }}</dt>
+                            <dd class="project-tags">
+                                <span v-for="label in group.labels" :key="label" class="tag">{{ label }}</span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <p v-else class="account-empty">暂无可显示的权限。</p>
+                </article>
+            </section>
+
+            <section class="card security">
+                <h2>修改我的密码</h2>
+                <form @submit.prevent="changePassword">
+                    <label>当前密码<input v-model="currentPassword" type="password" autocomplete="current-password" required /></label>
+                    <label>新密码<input v-model="newPassword" type="password" autocomplete="new-password" minlength="12" required /></label>
+                    <button class="primary" :disabled="busy">保存并重新登录</button>
+                </form>
+            </section>
+        </div>
 
         <dialog ref="dialog" class="editor" :class="{ drawer: !['project', 'reset'].includes(dialogMode) }" aria-labelledby="editor-title"
             @close="closeDialog" @cancel="busy && $event.preventDefault()">
@@ -171,6 +201,20 @@ import PermissionPicker from './PermissionPicker.vue'
 const workspace = inject('teamWorkspace')
 const { user, project } = workspace
 const canAudit = computed(() => project.value?.permissions?.includes('project.audit') ?? false)
+const accountInitial = computed(() => Array.from(user.value.name ?? '')[0]?.toUpperCase())
+const accountProjects = computed(() => {
+    const catalog = Object.entries(user.value.permission_groups ?? {})
+    return (user.value.projects ?? []).map(entry => {
+        const granted = new Set(entry.permissions)
+        const groups = catalog.map(([name, capabilities]) => ({
+            name,
+            labels: Object.entries(capabilities)
+                .filter(([permission]) => granted.has(permission))
+                .map(([, label]) => label)
+        })).filter(group => group.labels.length)
+        return { id: entry.id, name: entry.name, groups }
+    })
+})
 const tabs = computed(() => [
     ...(user.value.admin ? [
         { id: 'members', label: '成员列表' },
@@ -178,9 +222,9 @@ const tabs = computed(() => [
         { id: 'templates', label: '权限模板' }
     ] : []),
     ...(user.value.admin || canAudit.value ? [{ id: 'audit', label: '操作记录' }] : []),
-    { id: 'security', label: '账号安全' }
+    { id: 'security', label: user.value.admin ? '账号安全' : '我的账号' }
 ])
-const tab = ref(tabs.value[0].id)
+const tab = ref(user.value.admin ? tabs.value[0].id : 'security')
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -458,6 +502,35 @@ td { overflow-wrap: anywhere; }
 .card { padding: 22px; }
 .project-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .project-card p { margin: 16px 0; }
+.account-layout {
+    display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+    grid-template-areas: "profile permissions" "password permissions";
+    grid-template-rows: auto 1fr; gap: 16px; align-items: start; max-width: 1080px;
+}
+.account-profile { grid-area: profile; display: flex; align-items: center; gap: 14px; }
+.account-avatar {
+    display: grid; place-items: center; flex: none; width: 44px; height: 44px;
+    border-radius: 12px; background: color-mix(in srgb, var(--team-accent) 13%, var(--team-panel));
+    color: var(--team-accent); font-size: 20px; font-weight: 650;
+}
+.account-profile h2 { color: var(--team-muted); font-size: 13px; font-weight: 500; }
+.account-profile p { margin: 2px 0 0; font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
+.account-permissions { grid-area: permissions; min-width: 0; }
+.account-project { border-top: 1px solid var(--team-border); margin-top: 16px; padding-top: 16px; }
+.account-project-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.account-project-title h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.account-grants { display: grid; gap: 10px; margin: 12px 0 0; }
+.account-grants > div { display: grid; grid-template-columns: minmax(0, 9em) minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.account-grants dt { color: var(--team-muted); }
+.account-grants dd { margin: 0; }
+.account-empty { margin: 12px 0 0; color: var(--team-muted); }
+.account-layout .security { grid-area: password; max-width: none; margin: 0; }
+@media (max-width: 1000px) {
+    .account-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "profile" "permissions" "password"; grid-template-rows: auto; }
+}
+@media (max-width: 480px) {
+    .account-grants > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
 .security { max-width: 480px; margin-inline: auto; }
 .security form { display: grid; gap: 14px; margin-top: 18px; }
 .security button { justify-self: start; }
