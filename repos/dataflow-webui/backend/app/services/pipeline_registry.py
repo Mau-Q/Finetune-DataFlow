@@ -1157,8 +1157,8 @@ class PipelineRegistry:
         return pipelines
     
     @locked_registry
-    def create_pipeline(self, pipeline_data: Dict[str, Any]) -> Dict[str, Any]:
-        """创建一个新的Pipeline"""
+    def create_pipeline(self, pipeline_data: Dict[str, Any], draft: bool = False) -> Dict[str, Any]:
+        """创建一个新的Pipeline；draft=True 时允许未绑定数据/Serving。"""
         data = self._read()
         
         # 生成唯一ID
@@ -1167,10 +1167,11 @@ class PipelineRegistry:
         
         # 直接创建字典表示的pipeline
         config = pipeline_data.get("config", {})
-        validation = self.validate_pipeline_config(config)
-        if not validation.valid:
-            joined_errors = "; ".join(issue.message for issue in validation.errors)
-            raise ValueError(f"Invalid pipeline configuration: {joined_errors}")
+        if not draft:
+            validation = self.validate_pipeline_config(config)
+            if not validation.valid:
+                joined_errors = "; ".join(issue.message for issue in validation.errors)
+                raise ValueError(f"Invalid pipeline configuration: {joined_errors}")
         operators = config.get("operators", [])
         for op in operators:
             params = op.get("params", {})
@@ -1182,8 +1183,15 @@ class PipelineRegistry:
             "tags": pipeline_data.get("tags", []),
             "created_at": current_time,
             "updated_at": current_time,
-            "status": "queued"
+            "status": "draft" if draft else "queued"
         }
+        if draft:
+            pipeline["draft"] = True
+            pipeline["missing_resources"] = pipeline_data.get("missing_resources", [])
+            data["pipelines"][pipeline_id] = pipeline
+            self._write(data)
+            logger.info(f"Created draft pipeline: {pipeline_id} with name: {pipeline['name']}")
+            return pipeline
         
         # Enrich pipeline operators
         enriched_pipeline = self._enrich_pipeline_operators_internal(pipeline)

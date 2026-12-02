@@ -59,6 +59,7 @@
                             <div class="content-block">
                                 <div class="row-item">
                                     <p class="pipeline-name" :title="item.name">{{ item.name }}</p>
+                                    <span v-if="item.draft" style="font-size:11px;color:#c8323b;margin-left:6px;white-space:nowrap;">未绑定资源</span>
                                     <exec-label v-if="!item.workflow" :model-value="item"></exec-label>
                                 </div>
                                 <div class="row-item">
