@@ -415,9 +415,39 @@ export default {
             this.workspaceRestoring = true
             try {
                 await Promise.all([this.getDatasets(), this.getOperators('zh')])
+                let freshPipeline = null
                 if (saved.pipeline?.id) {
                     const response = await this.$api.pipelines.get_pipeline(saved.pipeline.id)
                     if (!response.success) throw new Error('保存的流程已不可用，请重新选择。')
+                    freshPipeline = response.data
+                }
+                if (freshPipeline) {
+                    // The server copy is authoritative. Local storage only keeps
+                    // viewport/task hints; never restore stale operator params.
+                    this.currentPipeline = freshPipeline
+                    this.sourceDatabase = this.datasets.find(dataset => dataset.id === saved.sourceId) || null
+                    const flow = useVueFlow(this.flowId)
+                    flow.$reset()
+                    await usePipelineOperation().renderPipeline(
+                        freshPipeline.config,
+                        this.flowId,
+                        this.datasets,
+                        this.flatFormatedOperators,
+                        this,
+                        this.$nextTick,
+                        (_, dataset) => this.confirmDataset(dataset, true),
+                        this.$Guid
+                    )
+                    if (saved.viewport) { flow.setViewport(saved.viewport); this.viewportRestored = true }
+                    await this.$nextTick()
+                    this.markCanvasSaved()
+                    if (saved.taskId) {
+                        this.executionInfo.task_id = saved.taskId
+                        this.lock.running = false
+                        await this.refreshExecution()
+                        if (!terminalStatuses.has(this.currentExecution.status)) this.watchExecution(false)
+                    }
+                    return
                 }
                 this.currentPipeline = saved.pipeline || null
                 this.sourceDatabase = this.datasets.find(dataset => dataset.id === saved.sourceId) || null

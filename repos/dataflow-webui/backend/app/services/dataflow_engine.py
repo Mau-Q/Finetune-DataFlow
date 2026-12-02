@@ -904,6 +904,25 @@ class DataFlowEngine:
             output["operator_logs"] = operator_logs
             output["execution_results"] = execution_results
             output["success"] = True
+
+            export_requested = (
+                (pipeline_config.get("execution_options") or {}).get("export_format") == "literature_train"
+                or any("papers552-generation.jsonl" in str(op) for op in pipeline_config.get("operators", []))
+            )
+            if export_requested:
+                try:
+                    from app.services.literature_export import export_literature_train
+                    final_frame = storage.read('dataframe')
+                    task_path, latest_path, count = export_literature_train(final_frame, task_id)
+                    output["literature_export"] = {
+                        "path": str(task_path),
+                        "latest": str(latest_path),
+                        "count": count,
+                    }
+                    add_log("global", f"[{datetime.now().isoformat()}] Exported literature_train.json ({count} rows) -> {task_path}")
+                except Exception as export_error:
+                    logger.error(f"Failed to export literature_train.json: {export_error}")
+                    add_log("global", f"[{datetime.now().isoformat()}] WARNING: literature_train.json export failed: {export_error}")
             
             return {
                 "task_id": task_id,

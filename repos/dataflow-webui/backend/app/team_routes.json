@@ -946,5 +946,65 @@
     "path": "/api/v1/training/start",
     "source": "app/api/v1/endpoints/model_training.py",
     "function": "start"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/text2sql_database/",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "list_databases"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/text2sql_database/{db_id}",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "get_database_detail"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/text2sql_database/upload",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "upload_sqlite_database"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/text2sql_database/{db_id}",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "delete_database"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/text2sql_database_manager/",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "list_database_managers"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/text2sql_database_manager/classes",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "list_database_manager_classes"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/text2sql_database_manager/{mgr_id}",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "get_database_manager_detail"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/text2sql_database_manager/",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "create_database_manager"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/text2sql_database_manager/{mgr_id}",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "update_database_manager"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/text2sql_database_manager/{mgr_id}",
+    "source": "app/api/v1/endpoints/text2sql_database.py",
+    "function": "delete_database_manager"
   }
 ]

@@ -1262,6 +1262,7 @@ class PipelineRegistry:
         
         # Update Init Params
         old_params = old_op_info.get("params", {})
+        old_init_params_name_list = [param.get("name") for param in old_params.get("init", [])]
         for param in old_params.get("init", []):
             param_name = param.get("name")
             if param_name is not None:
@@ -1270,6 +1271,20 @@ class PipelineRegistry:
                     param["value"] = param_value
                 elif param.get('value') is None:
                     param["value"] = param.get("default_value", None)
+
+        # Append init params introduced by the operator after this pipeline was
+        # created (for example checkpoint_path/checkpoint_key).
+        op_details = container.operator_registry.get_op_details(old_name)
+        init_defs = {
+            item.get("name"): item
+            for item in (op_details or {}).get("parameter", {}).get("init", [])
+            if item.get("name")
+        }
+        for param_name, param_value in new_init_params.items():
+            if param_name is not None and param_name not in old_init_params_name_list:
+                entry = dict(init_defs.get(param_name, {"name": param_name}))
+                entry["value"] = param_value
+                old_params.setdefault("init", []).append(entry)
         
         # Update Run Params
         for param in old_params.get("run", []):

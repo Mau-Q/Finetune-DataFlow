@@ -362,7 +362,10 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
                 response=await client.request(request.method,request.url.path,params=request.query_params,content=body,headers=headers)
             effective_status=response.status_code
             if 'application/json' in response.headers.get('content-type',''):
-                result=response.json()
+                try:
+                    result=response.json()
+                except ValueError:
+                    result=None
                 if isinstance(result,dict) and result.get('success') is False:
                     effective_status=int((result.get('meta') or {}).get('http_status') or 400)
             if versioned and request.method not in {'GET','HEAD'} and effective_status<400:

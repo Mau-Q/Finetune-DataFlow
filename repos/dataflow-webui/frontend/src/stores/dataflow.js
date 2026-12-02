@@ -156,7 +156,7 @@ export const useDataflow = defineStore('useDataflow', () => {
 
     const text2sqlDatasets = ref([])
     const getText2SqlDatasets = async () => {
-        if(team.enabled){text2sqlDatasets.value=[];return}
+        if(team.enabled && !team.development){text2sqlDatasets.value=[];return}
         await proxy.$api.text2sql_database.list_databases().then((res) => {
             if (res.code === 200) {
                 text2sqlDatasets.value = res.data
@@ -192,7 +192,7 @@ export const useDataflow = defineStore('useDataflow', () => {
 
     const dataManagerList = ref([])
     const getDataManagerList = async () => {
-        if(team.enabled){dataManagerList.value=[];return}
+        if(team.enabled && !team.development){dataManagerList.value=[];return}
         await proxy.$api.text2sql_database_manager.list_text2sql_database_managers().then((res) => {
             if (res.code === 200) {
                 res.data.forEach((item) => {

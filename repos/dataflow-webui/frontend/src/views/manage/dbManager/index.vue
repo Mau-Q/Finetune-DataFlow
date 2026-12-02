@@ -4,6 +4,7 @@
             <div class="title-block">
                 <p class="main-title">{{ local('DB Manager') }}</p>
             </div>
+            <text2sqlDataset v-model="show.database" />
             <div class="content-block">
                 <fv-Collapse :theme="theme" v-model="show.add" class="serving-item" icon="Marquee"
                     :title="local('Add Serving')" :content="local('Add new serving information.')"
@@ -109,8 +110,10 @@ import { mapActions, mapState } from 'pinia'
 import { useAppConfig } from '@/stores/appConfig'
 import { useTheme } from '@/stores/theme'
 import { useDataflow } from '@/stores/dataflow';
+import text2sqlDataset from '@/components/manage/mainFlow/panels/datasetPanel/text2sqlDataset/index.vue'
 
 export default {
+    components: { text2sqlDataset },
     data() {
         return {
             createProps: [],
@@ -141,7 +144,8 @@ export default {
                 'Optional': (val) => val.toString()
             },
             show: {
-                add: false
+                add: false,
+                database: true
             },
             lock: {
                 add: true,

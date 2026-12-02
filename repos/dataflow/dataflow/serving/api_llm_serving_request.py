@@ -34,6 +34,7 @@ class APILLMServing_request(LLMServingABC):
         # Get API key from environment variable or config
         self.api_url = api_url
         self.model_name = model_name
+        self.native_ollama = str(api_url).rstrip('/').endswith('/api/chat')
         # self.temperature = temperature
         self.max_workers = max_workers
         self.max_retries = max_retries
@@ -46,6 +47,9 @@ class APILLMServing_request(LLMServingABC):
             configs.pop('timeout')
 
         self.configs = configs
+        nested_configs = self.configs.pop("configs", None)
+        if isinstance(nested_configs, dict):
+            self.configs.update(nested_configs)
         self.configs.update({"temperature": temperature})
 
         self.logger = get_logger()
@@ -140,7 +144,20 @@ class APILLMServing_request(LLMServingABC):
               ):
             start = time.time()
             try:
-                if is_embedding:
+                if self.native_ollama and not is_embedding:
+                    options = {key: value for key, value in self.configs.items() if value is not None}
+                    num_ctx = options.pop("num_ctx", 4096)
+                    if "max_tokens" in options:
+                        options["num_predict"] = options.pop("max_tokens")
+                    payload = {
+                        "model": model,
+                        "messages": payload,
+                        "stream": False,
+                        "think": False,
+                        "keep_alive": "1h",
+                        "options": {**options, "num_ctx": num_ctx},
+                    }
+                elif is_embedding:
                     payload = {
                         "model": model,
                         "input": payload
@@ -164,7 +181,8 @@ class APILLMServing_request(LLMServingABC):
                         }
                     }
                     
-                payload.update(self.configs)
+                if not self.native_ollama:
+                    payload.update(self.configs)
                 payload = json.dumps(payload)
                 # Make a POST request to the API
                 response = self.session.post(self.api_url, headers=self.headers, data=payload, timeout=self.timeout)
@@ -172,6 +190,9 @@ class APILLMServing_request(LLMServingABC):
                 if response.status_code == 200:
                     # logging.info(f"API request successful")
                     response_data = response.json()
+                    if self.native_ollama and not is_embedding:
+                        message = response_data.get("message") or {}
+                        return id, message.get("content") or message.get("thinking")
                     # logging.info(f"API response: {response_data['choices'][0]['message']['content']}")
                     return id,self.format_response(response_data, is_embedding)
                 else:
@@ -228,7 +249,7 @@ class APILLMServing_request(LLMServingABC):
             time.sleep(2**i)
         return id, None    
     
-    def _run_threadpool(self, task_args_list: list[dict], desc: str) -> list:
+    def _run_threadpool(self, task_args_list: list[dict], desc: str, progress_total: int = None, progress_initial: int = 0) -> list:
         """
         task_args_list: 每个元素都是 _api_chat_id_retry 的入参 dict
         e.g. {"id": 0, "payload": [...], "model": "...", "is_embedding": False, "json_schema": None}
@@ -242,7 +263,8 @@ class APILLMServing_request(LLMServingABC):
                 for task_args in task_args_list
             ]
 
-            for future in tqdm(as_completed(futures), total=len(futures), desc=desc):
+            total = progress_total if progress_total is not None else len(futures)
+            for future in tqdm(as_completed(futures), total=total, initial=progress_initial, desc=desc):
                 try:
                     response = future.result()  # (id, response)
                     # response[0] 是 id，response[1] 是实际响应， 用于按 id 回填 responses 列表
@@ -257,6 +279,8 @@ class APILLMServing_request(LLMServingABC):
                             user_inputs: list[str], 
                             system_prompt: str = "You are a helpful assistant",
                             json_schema: dict = None,
+                            progress_total: int = None,
+                            progress_initial: int = 0,
                             ) -> list[str]:
         task_args_list = [
             dict(
@@ -270,7 +294,12 @@ class APILLMServing_request(LLMServingABC):
             )
             for idx, question in enumerate(user_inputs)
         ]
-        return self._run_threadpool(task_args_list, desc="Generating responses from prompts......")
+        return self._run_threadpool(
+            task_args_list,
+            desc="Generating responses from prompts......",
+            progress_total=progress_total,
+            progress_initial=progress_initial,
+        )
 
     
     def generate_from_conversations(self, conversations: list[list[dict]]) -> list[str]:

@@ -142,6 +142,12 @@ export default {
                     svg: 'M3 3h18v7H3z M3 14h18v7H3z M7 6.5h.01 M7 17.5h.01 M12 6.5h5 M12 17.5h5',
                     route: '/m/serving'
                 },
+                {
+                    key: 1.5,
+                    name: () => this.local('DB Manager'),
+                    svg: 'M3 3h18v18H3z M3 9h18 M9 9v12 M15 9v12',
+                    route: '/m/dm'
+                },
                 { key: 'analysis-heading', name: () => this.local('分析'), type: 'header' },
                 {
                     key: 2.7,

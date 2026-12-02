@@ -1,5 +1,6 @@
 """Task-result collection shared by automatic completion and explicit imports."""
 import copy
+import time
 from pathlib import Path
 from app.core.config import settings
 from app.schemas.data_library import DraftCreate
@@ -49,16 +50,30 @@ class TaskResults:
             raise LibraryError('最终结果文件已缺失', 409)
         if path.stat().st_size > MAX_IMPORT_BYTES:
             raise LibraryError('最终结果超过 20 MiB；请通过步骤下载后拆分导入', 409)
-        content = path.read_bytes()
+        last_error = None
+        for attempt in range(4):
+            if not path.is_file():
+                time.sleep(0.5)
+                continue
+            content = path.read_bytes()
+            try:
+                rows = [
+                    _parse_json(raw.decode('utf-8-sig'))
+                    for raw in content.split(b'\n')
+                    if raw.strip()
+                ]
+                last_error = None
+                break
+            except (ValueError, UnicodeError) as exc:
+                last_error = exc
+                time.sleep(0.5)
+        if last_error is not None:
+            raise LibraryError('最终结果不是有效的 JSONL 文件', 409) from last_error
         digest = _hash(content)
         if item.get('sha256') and item['sha256'] != digest:
             raise LibraryError('固定的任务产物内容已变化', 409)
         item.update(sha256=digest, path=str(path.resolve()), size_bytes=len(content))
         item.setdefault('id', 'final_' + _hash(_json_bytes([task['task_id'], item['step'], digest]))[:24])
-        try:
-            rows = [_parse_json(line) for line in content.decode('utf-8-sig').splitlines() if line.strip()]
-        except (ValueError, UnicodeError) as exc:
-            raise LibraryError('最终结果不是有效的 JSONL 文件', 409) from exc
         item['row_count'] = len(rows)
         return item, rows, content
 

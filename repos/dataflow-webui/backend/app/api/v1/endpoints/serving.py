@@ -260,7 +260,7 @@ def test_serving_instance(id: str, body: ServingTestSchema):
         ## This part of code is only for APILLMServing_request
         if serving_info['cls_name'] == 'APILLMServing_request':
             api_key_val = None
-            key_name_var = f"DF_API_KEY_{id}"
+            key_name_var = "DF_API_KEY"
             
             # First pass: find values
             for params in serving_info['params']:

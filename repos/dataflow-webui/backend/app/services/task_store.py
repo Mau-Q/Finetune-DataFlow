@@ -1,5 +1,41 @@
 """Atomic per-task merges for API and worker processes."""
+import glob
+from pathlib import Path
+
 from app.services.resource_store import ResourceStore
+
+
+def _auto_export_literature(task_registry_path, task_id, task):
+    try:
+        output = task.setdefault('output', {})
+        if output.get('literature_export'):
+            return
+        operators = (task.get('pipeline_config') or {}).get('operators', [])
+        if not any('papers552-generation.jsonl' in str(op) for op in operators):
+            return
+        base = Path(task_registry_path).resolve().parent.parent
+        pattern = str(base / 'cache_local' / f'{task_id}_output' / 'dataflow_cache_step_step*.jsonl')
+        files = glob.glob(pattern)
+        if not files:
+            return
+        files.sort(key=lambda item: int(item.rsplit('step_step', 1)[-1].split('.', 1)[0]))
+        step = Path(files[-1])
+        if step.stat().st_size <= 1:
+            return
+        import pandas as pd
+        from app.services.literature_export import export_literature_train
+        frame = pd.read_json(step, lines=True)
+        if frame.empty:
+            return
+        task_path, latest_path, count = export_literature_train(frame, task_id)
+        output['literature_export'] = {
+            'path': str(task_path),
+            'latest': str(latest_path),
+            'count': count,
+        }
+        task['output'] = output
+    except Exception:
+        pass
 
 
 def patch_task(path, task_id, updates=None, partial_output=None, create=False):
@@ -13,6 +49,8 @@ def patch_task(path, task_id, updates=None, partial_output=None, create=False):
         task.update(updates or {})
         if partial_output:
             task.setdefault('output', {}).update(partial_output)
+        if task.get('status') == 'completed':
+            _auto_export_literature(path, task_id, task)
         return dict(task)
 
 
