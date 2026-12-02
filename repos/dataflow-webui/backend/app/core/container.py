@@ -73,6 +73,8 @@ class AppContainer:
             install_templates(self)
             from app.services.paper_multitask import install
             install(self)
+            from app.services.evaluation_presets import install as install_evaluation_presets
+            install_evaluation_presets(self)
 
 
 

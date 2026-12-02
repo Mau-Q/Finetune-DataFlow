@@ -1,0 +1,1316 @@
+[
+  {
+    "name": "论文评测 · 客观知识评测集（1052 篇）",
+    "tags": [
+      "evaluation",
+      "objective"
+    ],
+    "input_dataset_names": [
+      "papers_1052 · 1052 篇页面（19983 页）",
+      "papers_552 · 552 篇页面（9751 页）"
+    ],
+    "serving_names": [
+      "Ollama · qwen3.8:27b (原生 4k)",
+      "Ollama · qwen3.8:27b (长答案 4k)",
+      "Ollama · qwen3.8:27b (192.168.247.162)"
+    ],
+    "config": {
+      "execution_options": {
+        "pipeline_name": "论文评测 · 客观知识评测集（1052 篇）"
+      },
+      "file_path": "",
+      "input_dataset": {
+        "id": "__INPUT_DATASET__",
+        "location": [
+          30.0,
+          160.0
+        ],
+        "pipeline_role": null
+      },
+      "operators": [
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['text'].fillna('').astype(str).str.len().ge(200) & df['status'].fillna('').eq('ready')"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            350.0,
+            160.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "HashDeduplicateFilter",
+          "params": {
+            "init": [
+              {
+                "name": "hash_func",
+                "default_value": "md5",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "sha256"
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "input_keys",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "input_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "text"
+              },
+              {
+                "name": "output_key",
+                "default_value": "minhash_deduplicated_label",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "page_unique"
+              }
+            ]
+          },
+          "location": [
+            670.0,
+            160.0
+          ],
+          "pipeline_role": "精确去重"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef build_eval_tasks(df):\n    import re, hashlib\n    import pandas as pd\n    skip = (\"reference\", \"bibliograph\", \"appendix\", \"acknowledg\", \"author\", \"table of contents\", \"contents\")\n    def best_chunk(row):\n        text = str(row.get(\"text\") or \"\")\n        section = str(row.get(\"section\") or \"\")\n        spans = [(m.start(), m.end()) for m in re.finditer(r\"[^。！？.!?\\n]+[。！？.!?]?\", text) if m.group().strip()]\n        chunks = []\n        start = None\n        end = None\n        for s, e in spans:\n            if start is None:\n                start = s\n            end = e\n            if end - start >= 650:\n                chunks.append((row, start, end))\n                start = None\n        if start is not None and end is not None and end > start:\n            chunks.append((row, start, end))\n        best = None\n        for item in chunks:\n            r, s, e = item\n            chunk = str(r.get(\"text\") or \"\")[s:e]\n            if len(chunk) < 400 or \"@\" in chunk or \"arXiv:\" in chunk:\n                continue\n            sec = str(r.get(\"section\") or \"\").lower()\n            score = 0\n            if \"abstract\" in sec or \"introduction\" in sec:\n                score += 3\n            if \"method\" in sec or \"approach\" in sec or \"result\" in sec or \"experiment\" in sec:\n                score += 2\n            score += min(3, len(re.findall(r\"\\d+(?:\\.\\d+)?%?\", chunk)) / 3)\n            if 600 <= e - s <= 1300:\n                score += 1\n            if best is None or score > best[0]:\n                best = (score, r, s, e)\n        return best\n    records = []\n    for pid, group in df.groupby(\"paper_id\"):\n        best = None\n        for _, row in group.iterrows():\n            section = str(row.get(\"section\") or \"\")\n            if any(word in section.lower() for word in skip):\n                continue\n            item = best_chunk(row)\n            if item and (best is None or item[0] > best[0]):\n                best = item\n        if not best:\n            continue\n        _, row, start, end = best\n        chunk = str(row.get(\"text\") or \"\")[start:end]\n        section = str(row.get(\"section\") or \"正文\")\n        block = \"[论文标题]\\n\" + str(row.get(\"title\") or \"\") + \"\\n\\n[论文证据]\\n[E1 | \" + section + \" | PDF第\" + str(row.get(\"page_number\")) + \"页]\\n\" + chunk\n        records.append({\n            \"paper_id\": pid,\n            \"title\": str(row.get(\"title\") or \"\"),\n            \"page_number\": row.get(\"page_number\"),\n            \"section\": section,\n            \"text\": chunk,\n            \"evidence_id\": \"E1\",\n            \"evidence_block\": block,\n        })\n    records.sort(key=lambda item: item[\"paper_id\"])\n    total = len(records)\n    for index, record in enumerate(records):\n        record[\"difficulty\"] = \"基础\" if index < total * 0.4 else (\"进阶\" if index < total * 0.8 else \"挑战\")\n    return pd.DataFrame(records)\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "paper_id",
+                  "title",
+                  "page_number",
+                  "section",
+                  "text",
+                  "evidence_id",
+                  "evidence_block",
+                  "difficulty"
+                ]
+              }
+            ]
+          },
+          "location": [
+            990.0,
+            160.0
+          ],
+          "pipeline_role": "构建评测任务"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['evidence_block'].fillna('').astype(str).str.len().ge(200)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            1310.0,
+            160.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "FormatStrPromptedGenerator",
+          "params": {
+            "init": [
+              {
+                "name": "llm_serving",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "__SERVING__"
+              },
+              {
+                "name": "system_prompt",
+                "default_value": "You are a helpful agent.",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "You are a helpful agent."
+              },
+              {
+                "name": "prompt_template",
+                "default_value": "<class 'dataflow.prompts.core_text.FormatStrPrompt'>",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": {
+                  "cls_name": "FormatStrPrompt",
+                  "resource_template": "你是论文评测集构建器。严格依据给定证据，不得引入外部知识。\n论文标题：{title}\n证据编号：{evidence_id}\n证据位置：{section} | PDF第{page_number}页\n目标难度：{difficulty}\n\n证据原文：\n{evidence}\n\n请生成一道客观单选题，只输出一个合法 JSON 对象，不要 markdown、不要解释。格式：\n{{\"question\":\"题干，必须考查证据中的具体事实、机制或数字\",\"options\":{{\"A\":\"选项A\",\"B\":\"选项B\",\"C\":\"选项C\",\"D\":\"选项D\"}},\"answer\":\"A\",\"explanation\":\"为什么选这个答案，引用证据\",\"knowledge_point\":\"知识点\",\"evidence_quote\":\"从证据逐字复制的支撑句\"}}\n要求：四个选项只有一个正确；干扰项合理；{difficulty}难度要匹配；不要在题干中泄露答案。"
+                }
+              },
+              {
+                "name": "json_schema",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "checkpoint_path",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "data/library/checkpoints/eval-objective/generated.jsonl"
+              },
+              {
+                "name": "checkpoint_key",
+                "default_value": "chunk_id",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "paper_id"
+              },
+              {
+                "name": "checkpoint_batch_size",
+                "default_value": 10,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": 10
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": "generated_content",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "generated"
+              },
+              {
+                "name": "input_keys",
+                "default_value": null,
+                "required": false,
+                "kind": "VAR_KEYWORD",
+                "value": [
+                  {
+                    "name": "title",
+                    "value": "title"
+                  },
+                  {
+                    "name": "evidence_id",
+                    "value": "evidence_id"
+                  },
+                  {
+                    "name": "section",
+                    "value": "section"
+                  },
+                  {
+                    "name": "page_number",
+                    "value": "page_number"
+                  },
+                  {
+                    "name": "difficulty",
+                    "value": "difficulty"
+                  },
+                  {
+                    "name": "evidence",
+                    "value": "text"
+                  }
+                ]
+              }
+            ]
+          },
+          "location": [
+            1310.0,
+            390.0
+          ],
+          "pipeline_role": "生成评测题"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef parse_objective(df):\n    import json, re\n    import pandas as pd\n    def extract(value):\n        if isinstance(value, dict):\n            return value\n        if not isinstance(value, str):\n            return None\n        text = value.strip()\n        if \"</think>\" in text:\n            text = text.split(\"</think>\")[-1].strip()\n        text = re.sub(r\"^```(?:json)?\\s*\", \"\", text)\n        text = re.sub(r\"\\s*```$\", \"\", text)\n        start = text.find(\"{\")\n        if start < 0:\n            return None\n        depth = 0\n        for i in range(start, len(text)):\n            if text[i] == \"{\":\n                depth += 1\n            elif text[i] == \"}\":\n                depth -= 1\n                if depth == 0:\n                    try:\n                        return json.loads(text[start:i + 1])\n                    except Exception:\n                        return None\n        return None\n    rows = []\n    for _, row in df.iterrows():\n        data = extract(row.get(\"generated\")) or {}\n        options = data.get(\"options\") or {}\n        if isinstance(options, list):\n            options = {chr(65 + i): str(item) for i, item in enumerate(options[:4])}\n        if isinstance(options, dict):\n            options = {str(k).strip().upper()[:1]: str(v).strip() for k, v in options.items()}\n        answer = str(data.get(\"answer\") or \"\").strip().upper()[:1]\n        rec = row.to_dict()\n        rec[\"question\"] = str(data.get(\"question\") or \"\").strip()\n        rec[\"options\"] = options\n        rec[\"answer\"] = answer\n        rec[\"explanation\"] = str(data.get(\"explanation\") or \"\").strip()\n        rec[\"knowledge_point\"] = str(data.get(\"knowledge_point\") or \"\").strip()\n        rec[\"evidence_quote\"] = str(data.get(\"evidence_quote\") or \"\").strip()\n        rec[\"valid\"] = bool(rec[\"question\"] and len(options) >= 4 and answer in options and len(rec[\"explanation\"]) >= 15)\n        rows.append(rec)\n    return pd.DataFrame(rows)\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "valid",
+                  "question",
+                  "options",
+                  "answer",
+                  "explanation",
+                  "knowledge_point",
+                  "evidence_quote"
+                ]
+              }
+            ]
+          },
+          "location": [
+            990.0,
+            390.0
+          ],
+          "pipeline_role": "解析模型 JSON"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['valid'].astype(bool) & df['question'].fillna('').astype(str).str.len().ge(10)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            670.0,
+            390.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef finalize_objective(df):\n    import pandas as pd\n    cols = [\"question\", \"options\", \"answer\", \"explanation\", \"knowledge_point\", \"evidence_quote\", \"difficulty\", \"evidence_id\", \"paper_id\", \"title\", \"page_number\", \"section\"]\n    if df.empty:\n        return pd.DataFrame({c: pd.Series(dtype=\"object\") for c in cols})\n    return df[[c for c in cols if c in df.columns]].copy()\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": []
+              }
+            ]
+          },
+          "location": [
+            350.0,
+            390.0
+          ],
+          "pipeline_role": "整理评测字段"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['question'].fillna('').astype(str).str.strip().ne('') & df['answer'].fillna('').astype(str).str.strip().ne('')"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            350.0,
+            620.0
+          ],
+          "pipeline_role": "过滤"
+        }
+      ]
+    }
+  },
+  {
+    "name": "论文评测 · 主观任务评测集（1052 篇）",
+    "tags": [
+      "evaluation",
+      "subjective"
+    ],
+    "input_dataset_names": [
+      "papers_1052 · 1052 篇页面（19983 页）",
+      "papers_552 · 552 篇页面（9751 页）"
+    ],
+    "serving_names": [
+      "Ollama · qwen3.8:27b (原生 4k)",
+      "Ollama · qwen3.8:27b (长答案 4k)",
+      "Ollama · qwen3.8:27b (192.168.247.162)"
+    ],
+    "config": {
+      "execution_options": {
+        "pipeline_name": "论文评测 · 主观任务评测集（1052 篇）"
+      },
+      "file_path": "",
+      "input_dataset": {
+        "id": "__INPUT_DATASET__",
+        "location": [
+          30.0,
+          150.0
+        ],
+        "pipeline_role": null
+      },
+      "operators": [
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['text'].fillna('').astype(str).str.len().ge(200) & df['status'].fillna('').eq('ready')"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            320.0,
+            150.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "HashDeduplicateFilter",
+          "params": {
+            "init": [
+              {
+                "name": "hash_func",
+                "default_value": "md5",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "sha256"
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "input_keys",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "input_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "text"
+              },
+              {
+                "name": "output_key",
+                "default_value": "minhash_deduplicated_label",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "page_unique"
+              }
+            ]
+          },
+          "location": [
+            640.0,
+            270.0
+          ],
+          "pipeline_role": "精确去重"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef build_eval_tasks(df):\n    import re, hashlib\n    import pandas as pd\n    skip = (\"reference\", \"bibliograph\", \"appendix\", \"acknowledg\", \"author\", \"table of contents\", \"contents\")\n    def best_chunk(row):\n        text = str(row.get(\"text\") or \"\")\n        section = str(row.get(\"section\") or \"\")\n        spans = [(m.start(), m.end()) for m in re.finditer(r\"[^。！？.!?\\n]+[。！？.!?]?\", text) if m.group().strip()]\n        chunks = []\n        start = None\n        end = None\n        for s, e in spans:\n            if start is None:\n                start = s\n            end = e\n            if end - start >= 650:\n                chunks.append((row, start, end))\n                start = None\n        if start is not None and end is not None and end > start:\n            chunks.append((row, start, end))\n        best = None\n        for item in chunks:\n            r, s, e = item\n            chunk = str(r.get(\"text\") or \"\")[s:e]\n            if len(chunk) < 400 or \"@\" in chunk or \"arXiv:\" in chunk:\n                continue\n            sec = str(r.get(\"section\") or \"\").lower()\n            score = 0\n            if \"abstract\" in sec or \"introduction\" in sec:\n                score += 3\n            if \"method\" in sec or \"approach\" in sec or \"result\" in sec or \"experiment\" in sec:\n                score += 2\n            score += min(3, len(re.findall(r\"\\d+(?:\\.\\d+)?%?\", chunk)) / 3)\n            if 600 <= e - s <= 1300:\n                score += 1\n            if best is None or score > best[0]:\n                best = (score, r, s, e)\n        return best\n    records = []\n    for pid, group in df.groupby(\"paper_id\"):\n        best = None\n        for _, row in group.iterrows():\n            section = str(row.get(\"section\") or \"\")\n            if any(word in section.lower() for word in skip):\n                continue\n            item = best_chunk(row)\n            if item and (best is None or item[0] > best[0]):\n                best = item\n        if not best:\n            continue\n        _, row, start, end = best\n        chunk = str(row.get(\"text\") or \"\")[start:end]\n        section = str(row.get(\"section\") or \"正文\")\n        block = \"[论文标题]\\n\" + str(row.get(\"title\") or \"\") + \"\\n\\n[论文证据]\\n[E1 | \" + section + \" | PDF第\" + str(row.get(\"page_number\")) + \"页]\\n\" + chunk\n        records.append({\n            \"paper_id\": pid,\n            \"title\": str(row.get(\"title\") or \"\"),\n            \"page_number\": row.get(\"page_number\"),\n            \"section\": section,\n            \"text\": chunk,\n            \"evidence_id\": \"E1\",\n            \"evidence_block\": block,\n        })\n    records.sort(key=lambda item: item[\"paper_id\"])\n    total = len(records)\n    for index, record in enumerate(records):\n        record[\"difficulty\"] = \"基础\" if index < total * 0.4 else (\"进阶\" if index < total * 0.8 else \"挑战\")\n    return pd.DataFrame(records)\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "paper_id",
+                  "title",
+                  "page_number",
+                  "section",
+                  "text",
+                  "evidence_id",
+                  "evidence_block",
+                  "difficulty"
+                ]
+              }
+            ]
+          },
+          "location": [
+            960.0,
+            390.0
+          ],
+          "pipeline_role": "构建评测任务"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['evidence_block'].fillna('').astype(str).str.len().ge(200)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            320.0,
+            510.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "FormatStrPromptedGenerator",
+          "params": {
+            "init": [
+              {
+                "name": "llm_serving",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "__SERVING__"
+              },
+              {
+                "name": "system_prompt",
+                "default_value": "You are a helpful agent.",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "You are a helpful agent."
+              },
+              {
+                "name": "prompt_template",
+                "default_value": "<class 'dataflow.prompts.core_text.FormatStrPrompt'>",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": {
+                  "cls_name": "FormatStrPrompt",
+                  "resource_template": "你是论文评测集构建器。严格依据给定证据，不得引入外部知识。\n论文标题：{title}\n证据编号：{evidence_id}\n证据位置：{section} | PDF第{page_number}页\n目标难度：{difficulty}\n\n证据原文：\n{evidence}\n\n请生成一道主观任务题，只输出一个合法 JSON 对象，不要 markdown、不要解释。格式：\n{{\"task\":\"任务描述，要求分析、比较、设计或评价\",\"requirements\":[\"要求1\",\"要求2\",\"要求3\"],\"reference_answer\":\"参考答案，只依据证据\",\"rubric\":[{{\"criterion\":\"评分点\",\"points\":2}}],\"capability\":\"考查能力\",\"evidence_quote\":\"从证据逐字复制的支撑句\"}}\n要求：{difficulty}难度；任务不能是简单摘抄；评分点合计 10 分；答案必须能回到证据。"
+                }
+              },
+              {
+                "name": "json_schema",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "checkpoint_path",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "data/library/checkpoints/eval-subjective/generated.jsonl"
+              },
+              {
+                "name": "checkpoint_key",
+                "default_value": "chunk_id",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "paper_id"
+              },
+              {
+                "name": "checkpoint_batch_size",
+                "default_value": 10,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": 10
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": "generated_content",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "generated"
+              },
+              {
+                "name": "input_keys",
+                "default_value": null,
+                "required": false,
+                "kind": "VAR_KEYWORD",
+                "value": [
+                  {
+                    "name": "title",
+                    "value": "title"
+                  },
+                  {
+                    "name": "evidence_id",
+                    "value": "evidence_id"
+                  },
+                  {
+                    "name": "section",
+                    "value": "section"
+                  },
+                  {
+                    "name": "page_number",
+                    "value": "page_number"
+                  },
+                  {
+                    "name": "difficulty",
+                    "value": "difficulty"
+                  },
+                  {
+                    "name": "evidence",
+                    "value": "text"
+                  }
+                ]
+              }
+            ]
+          },
+          "location": [
+            1280.0,
+            630.0
+          ],
+          "pipeline_role": "生成评测题"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef parse_subjective(df):\n    import json, re\n    import pandas as pd\n    def extract(value):\n        if isinstance(value, dict):\n            return value\n        if not isinstance(value, str):\n            return None\n        text = value.strip()\n        if \"</think>\" in text:\n            text = text.split(\"</think>\")[-1].strip()\n        text = re.sub(r\"^```(?:json)?\\s*\", \"\", text)\n        text = re.sub(r\"\\s*```$\", \"\", text)\n        start = text.find(\"{\")\n        if start < 0:\n            return None\n        depth = 0\n        for i in range(start, len(text)):\n            if text[i] == \"{\":\n                depth += 1\n            elif text[i] == \"}\":\n                depth -= 1\n                if depth == 0:\n                    try:\n                        return json.loads(text[start:i + 1])\n                    except Exception:\n                        return None\n        return None\n    rows = []\n    for _, row in df.iterrows():\n        data = extract(row.get(\"generated\")) or {}\n        rec = row.to_dict()\n        rec[\"task\"] = str(data.get(\"task\") or \"\").strip()\n        rec[\"requirements\"] = data.get(\"requirements\") if isinstance(data.get(\"requirements\"), list) else []\n        rec[\"reference_answer\"] = str(data.get(\"reference_answer\") or \"\").strip()\n        rec[\"rubric\"] = data.get(\"rubric\") if isinstance(data.get(\"rubric\"), list) else []\n        rec[\"capability\"] = str(data.get(\"capability\") or \"\").strip()\n        rec[\"evidence_quote\"] = str(data.get(\"evidence_quote\") or \"\").strip()\n        rec[\"valid\"] = bool(rec[\"task\"] and rec[\"reference_answer\"] and rec[\"requirements\"] and rec[\"rubric\"])\n        rows.append(rec)\n    return pd.DataFrame(rows)\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "valid",
+                  "task",
+                  "requirements",
+                  "reference_answer",
+                  "rubric",
+                  "capability",
+                  "evidence_quote"
+                ]
+              }
+            ]
+          },
+          "location": [
+            960.0,
+            750.0
+          ],
+          "pipeline_role": "解析模型 JSON"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['valid'].astype(bool) & df['task'].fillna('').astype(str).str.len().ge(10)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            320.0,
+            870.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef finalize_subjective(df):\n    import pandas as pd\n    cols = [\"task\", \"requirements\", \"reference_answer\", \"rubric\", \"capability\", \"evidence_quote\", \"difficulty\", \"evidence_id\", \"paper_id\", \"title\", \"page_number\", \"section\"]\n    if df.empty:\n        return pd.DataFrame({c: pd.Series(dtype=\"object\") for c in cols})\n    return df[[c for c in cols if c in df.columns]].copy()\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": []
+              }
+            ]
+          },
+          "location": [
+            960.0,
+            1110.0
+          ],
+          "pipeline_role": "整理评测字段"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['task'].fillna('').astype(str).str.strip().ne('') & df['reference_answer'].fillna('').astype(str).str.strip().ne('')"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            320.0,
+            1230.0
+          ],
+          "pipeline_role": "过滤"
+        }
+      ]
+    }
+  },
+  {
+    "name": "论文评测 · 场景化综合评测集（1052 篇）",
+    "tags": [
+      "evaluation",
+      "scenario"
+    ],
+    "input_dataset_names": [
+      "papers_1052 · 1052 篇页面（19983 页）",
+      "papers_552 · 552 篇页面（9751 页）"
+    ],
+    "serving_names": [
+      "Ollama · qwen3.8:27b (原生 4k)",
+      "Ollama · qwen3.8:27b (长答案 4k)",
+      "Ollama · qwen3.8:27b (192.168.247.162)"
+    ],
+    "config": {
+      "execution_options": {
+        "pipeline_name": "论文评测 · 场景化综合评测集（1052 篇）"
+      },
+      "file_path": "",
+      "input_dataset": {
+        "id": "__INPUT_DATASET__",
+        "location": [
+          30.0,
+          160.0
+        ],
+        "pipeline_role": null
+      },
+      "operators": [
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['text'].fillna('').astype(str).str.len().ge(200) & df['status'].fillna('').eq('ready')"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            350.0,
+            160.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "HashDeduplicateFilter",
+          "params": {
+            "init": [
+              {
+                "name": "hash_func",
+                "default_value": "md5",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "sha256"
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "input_keys",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "input_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "text"
+              },
+              {
+                "name": "output_key",
+                "default_value": "minhash_deduplicated_label",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "page_unique"
+              }
+            ]
+          },
+          "location": [
+            670.0,
+            160.0
+          ],
+          "pipeline_role": "精确去重"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef build_scenario_tasks(df):\n    import re, json\n    import pandas as pd\n    skip = (\"reference\", \"bibliograph\", \"appendix\", \"acknowledg\", \"author\", \"table of contents\", \"contents\")\n    def best_chunk(row):\n        text = str(row.get(\"text\") or \"\")\n        spans = [(m.start(), m.end()) for m in re.finditer(r\"[^。！？.!?\\n]+[。！？.!?]?\", text) if m.group().strip()]\n        chunks = []\n        start = None\n        end = None\n        for s, e in spans:\n            if start is None:\n                start = s\n            end = e\n            if end - start >= 550:\n                chunks.append((row, start, end))\n                start = None\n        if start is not None and end is not None and end > start:\n            chunks.append((row, start, end))\n        best = None\n        for item in chunks:\n            r, s, e = item\n            chunk = str(r.get(\"text\") or \"\")[s:e]\n            if len(chunk) < 350 or \"@\" in chunk or \"arXiv:\" in chunk:\n                continue\n            sec = str(r.get(\"section\") or \"\").lower()\n            score = 3 if (\"abstract\" in sec or \"introduction\" in sec) else (2 if (\"method\" in sec or \"result\" in sec or \"experiment\" in sec) else 0)\n            score += min(2, len(re.findall(r\"\\d+(?:\\.\\d+)?%?\", chunk)) / 4)\n            if best is None or score > best[0]:\n                best = (score, r, s, e)\n        return best\n    papers = []\n    for pid, group in df.groupby(\"paper_id\"):\n        best = None\n        for _, row in group.iterrows():\n            if any(word in str(row.get(\"section\") or \"\").lower() for word in skip):\n                continue\n            item = best_chunk(row)\n            if item and (best is None or item[0] > best[0]):\n                best = item\n        if best:\n            papers.append((pid, best))\n    papers.sort(key=lambda item: item[0])\n    groups = [papers[i:i + 15] for i in range(0, len(papers), 15)]\n    total = len(groups)\n    records = []\n    for index, group in enumerate(groups):\n        picks = [group[0], group[len(group) // 2], group[-1]]\n        blocks = []\n        titles = []\n        page_numbers = []\n        for slot, (pid, best) in enumerate(picks, 1):\n            _, row, start, end = best\n            chunk = str(row.get(\"text\") or \"\")[start:end]\n            section = str(row.get(\"section\") or \"正文\")\n            title = str(row.get(\"title\") or \"\")\n            page = str(row.get(\"page_number\"))\n            titles.append(title)\n            page_numbers.append(page)\n            blocks.append(\"[E\" + str(slot) + \" | \" + section + \" | PDF第\" + page + \"页]\\n\" + chunk)\n        complexity = \"基础\" if index < total * 0.4 else (\"进阶\" if index < total * 0.8 else \"挑战\")\n        evidence = \"\\n\\n\".join(blocks)\n        records.append({\n            \"scenario_id\": \"S\" + str(index + 1).zfill(3),\n            \"complexity\": complexity,\n            \"paper_ids\": json.dumps([item[0] for item in picks], ensure_ascii=False),\n            \"paper_titles\": \"；\".join(titles),\n            \"page_numbers\": json.dumps(page_numbers, ensure_ascii=False),\n            \"evidence\": evidence,\n            \"evidence_block\": evidence,\n        })\n    return pd.DataFrame(records)\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "scenario_id",
+                  "complexity",
+                  "paper_ids",
+                  "paper_titles",
+                  "page_numbers",
+                  "evidence",
+                  "evidence_block"
+                ]
+              }
+            ]
+          },
+          "location": [
+            990.0,
+            160.0
+          ],
+          "pipeline_role": "构建评测任务"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['evidence_block'].fillna('').astype(str).str.len().ge(200)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            1310.0,
+            160.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "FormatStrPromptedGenerator",
+          "params": {
+            "init": [
+              {
+                "name": "llm_serving",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "__SERVING__"
+              },
+              {
+                "name": "system_prompt",
+                "default_value": "You are a helpful agent.",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "You are a helpful agent."
+              },
+              {
+                "name": "prompt_template",
+                "default_value": "<class 'dataflow.prompts.core_text.FormatStrPrompt'>",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": {
+                  "cls_name": "FormatStrPrompt",
+                  "resource_template": "你是论文评测集构建器。严格依据给定证据，不得引入外部知识。\n场景编号：{scenario_id}\n目标复杂度：{complexity}\n涉及论文：{paper_titles}\n\n证据：\n{evidence}\n\n请生成一个场景化综合评测任务，只输出一个合法 JSON 对象，不要 markdown、不要解释。格式：\n{{\"scenario\":\"场景描述，模拟真实研发/分析情境\",\"background\":\"背景与约束\",\"tasks\":[\"子任务1\",\"子任务2\",\"子任务3\"],\"expected_capabilities\":[\"能力1\",\"能力2\"],\"rubric\":[{{\"criterion\":\"评分点\",\"points\":2}}],\"evidence_quotes\":[\"从证据逐字复制的句子\"]}}\n要求：{complexity}复杂度；子任务有依赖或组合关系；评分点合计 10 分；必须综合至少两条证据。"
+                }
+              },
+              {
+                "name": "json_schema",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "checkpoint_path",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "data/library/checkpoints/eval-scenario/generated.jsonl"
+              },
+              {
+                "name": "checkpoint_key",
+                "default_value": "chunk_id",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "scenario_id"
+              },
+              {
+                "name": "checkpoint_batch_size",
+                "default_value": 10,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": 10
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": "generated_content",
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": "generated"
+              },
+              {
+                "name": "input_keys",
+                "default_value": null,
+                "required": false,
+                "kind": "VAR_KEYWORD",
+                "value": [
+                  {
+                    "name": "scenario_id",
+                    "value": "scenario_id"
+                  },
+                  {
+                    "name": "complexity",
+                    "value": "complexity"
+                  },
+                  {
+                    "name": "paper_titles",
+                    "value": "paper_titles"
+                  },
+                  {
+                    "name": "evidence",
+                    "value": "evidence"
+                  }
+                ]
+              }
+            ]
+          },
+          "location": [
+            1310.0,
+            390.0
+          ],
+          "pipeline_role": "生成评测题"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef parse_scenario(df):\n    import json, re\n    import pandas as pd\n    def extract(value):\n        if isinstance(value, dict):\n            return value\n        if not isinstance(value, str):\n            return None\n        text = value.strip()\n        if \"</think>\" in text:\n            text = text.split(\"</think>\")[-1].strip()\n        text = re.sub(r\"^```(?:json)?\\s*\", \"\", text)\n        text = re.sub(r\"\\s*```$\", \"\", text)\n        start = text.find(\"{\")\n        if start < 0:\n            return None\n        depth = 0\n        for i in range(start, len(text)):\n            if text[i] == \"{\":\n                depth += 1\n            elif text[i] == \"}\":\n                depth -= 1\n                if depth == 0:\n                    try:\n                        return json.loads(text[start:i + 1])\n                    except Exception:\n                        return None\n        return None\n    rows = []\n    for _, row in df.iterrows():\n        data = extract(row.get(\"generated\")) or {}\n        rec = row.to_dict()\n        rec[\"scenario\"] = str(data.get(\"scenario\") or \"\").strip()\n        rec[\"background\"] = str(data.get(\"background\") or \"\").strip()\n        rec[\"tasks\"] = data.get(\"tasks\") if isinstance(data.get(\"tasks\"), list) else []\n        rec[\"expected_capabilities\"] = data.get(\"expected_capabilities\") if isinstance(data.get(\"expected_capabilities\"), list) else []\n        rec[\"rubric\"] = data.get(\"rubric\") if isinstance(data.get(\"rubric\"), list) else []\n        rec[\"evidence_quotes\"] = data.get(\"evidence_quotes\") if isinstance(data.get(\"evidence_quotes\"), list) else []\n        rec[\"valid\"] = bool(rec[\"scenario\"] and rec[\"tasks\"] and rec[\"rubric\"])\n        rows.append(rec)\n    return pd.DataFrame(rows)\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "valid",
+                  "scenario",
+                  "background",
+                  "tasks",
+                  "expected_capabilities",
+                  "rubric",
+                  "evidence_quotes"
+                ]
+              }
+            ]
+          },
+          "location": [
+            990.0,
+            390.0
+          ],
+          "pipeline_role": "解析模型 JSON"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['valid'].astype(bool) & df['scenario'].fillna('').astype(str).str.len().ge(10)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            670.0,
+            390.0
+          ],
+          "pipeline_role": "过滤"
+        },
+        {
+          "name": "PandasOperator",
+          "params": {
+            "init": [
+              {
+                "name": "process_fn",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "\ndef finalize_scenario(df):\n    import pandas as pd\n    cols = [\"scenario_id\", \"scenario\", \"background\", \"complexity\", \"tasks\", \"expected_capabilities\", \"rubric\", \"evidence_quotes\", \"paper_ids\", \"paper_titles\", \"page_numbers\"]\n    if df.empty:\n        return pd.DataFrame({c: pd.Series(dtype=\"object\") for c in cols})\n    return df[[c for c in cols if c in df.columns]].copy()\n"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              },
+              {
+                "name": "output_key",
+                "default_value": null,
+                "required": false,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": []
+              }
+            ]
+          },
+          "location": [
+            350.0,
+            390.0
+          ],
+          "pipeline_role": "整理评测字段"
+        },
+        {
+          "name": "GeneralFilter",
+          "params": {
+            "init": [
+              {
+                "name": "filter_rules",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": [
+                  "lambda df: df['scenario'].fillna('').astype(str).str.strip().ne('') & df['tasks'].map(lambda x: isinstance(x, list) and len(x) > 0)"
+                ]
+              }
+            ],
+            "run": [
+              {
+                "name": "storage",
+                "default_value": null,
+                "required": true,
+                "kind": "POSITIONAL_OR_KEYWORD",
+                "value": null
+              }
+            ]
+          },
+          "location": [
+            350.0,
+            620.0
+          ],
+          "pipeline_role": "过滤"
+        }
+      ]
+    }
+  }
+]
