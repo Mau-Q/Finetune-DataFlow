@@ -24,7 +24,9 @@ class API:
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.csrf = ''
         self.version = None
-        self.csrf = self.call('/team/dev-login', {})['csrf']
+        from webui_credentials import local_login_payload
+        self.csrf = self.call('/team/login', local_login_payload(self.base))['csrf']
+        self.call('/team/project', {'project': 'default'})
 
     def call(self, path, body=None, method=None):
         headers = {'Origin': self.base, 'Content-Type': 'application/json', 'X-CSRF-Token': self.csrf}

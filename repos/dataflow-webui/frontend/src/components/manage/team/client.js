@@ -1,5 +1,5 @@
 import axios from 'axios'
-export const team = { enabled: false, development: false, viewer: '', csrf: '', project: '', version: 0 }
+export const team = { enabled: false, localMode: false, viewer: '', csrf: '', project: '', version: 0 }
 export function installTeamTransport(client) {
     client.interceptors.request.use((config) => {
         if (team.enabled && String(config.url).startsWith('/api/')) {
@@ -27,7 +27,13 @@ export async function request(path, body, method = body === undefined ? 'GET' : 
         },
         body: body === undefined ? undefined : JSON.stringify(body)
     })
-    const data = await response.json()
+    const text = await response.text()
+    let data
+    try { data = JSON.parse(text) } catch {
+        const error = new Error(response.ok ? '服务返回了无法识别的数据' : `服务请求失败（${response.status}）。操作可能仍在后台完成，请刷新列表确认后再重试。`)
+        error.status = response.status
+        throw error
+    }
     if (!response.ok) {
         const error = new Error(data.detail || data.message || '操作失败')
         error.status = response.status

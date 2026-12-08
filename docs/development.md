@@ -39,7 +39,7 @@ finally { Pop-Location }
 
 Windows 完整入口统一设置 UTF-8 和 `PYTHONPATH`，检查每个退出码。手动执行多个 npm/Python 命令时也要逐条检查 `$LASTEXITCODE`，不能用最后一次成功的构建掩盖前面的测试失败。历史论文 tokenizer 和回放数据缺失时对应检查明确跳过；Linux 远端 runner 的 POSIX 检查不作为 Windows 主机能力。实际结果见 [Windows 实机验收](windows-acceptance.md)。
 
-前后端热更新：先运行当前平台启动脚本，再在 WebUI `frontend` 运行 `npm run dev`；Vite 的 `/team` 与 `/api` 代理到 `8001`。默认开发身份和工作区只用于本机；普通账号验证用 `-RequireLogin`。不要连接其他开发者的后端、复制数据库或更改他们的密码。
+前后端热更新时，先运行本机后端，再在 WebUI 的 `frontend` 目录运行 `npm run dev`。Vite 的 `/team` 与 `/api` 代理到 `8001`。使用当前实例的账号和密码登录。
 
 对持久化或页面行为的修改还应在隔离数据下验证保存、重开、运行拦截、下载和媒体引用。变更数据库前保留一致性备份；真实 API、用户原始材料和正在运行的任务不用于自动冒烟测试。
 

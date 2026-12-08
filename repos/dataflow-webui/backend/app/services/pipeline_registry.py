@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 import uuid
 import datetime
@@ -549,6 +550,19 @@ class PipelineRegistry:
             name = self._normalize_pipeline_name(pipeline.get("name", ""))
             return name in settings._PRESET_PIPELINE_NAME_WHITELIST
         return True
+
+    @locked_registry
+    def install_research_v3_template(self) -> None:
+        """Add the editable V3 canvas to this workspace on first startup."""
+        path = Path(__file__).resolve().parents[1] / "templates" / "research_paper_v3.json"
+        template = json.loads(path.read_text(encoding="utf-8"))
+        data = self._read()
+        if template["id"] in data["pipelines"]:
+            return
+        now = self.get_current_time()
+        template.update(created_at=now, updated_at=now, status="queued")
+        data["pipelines"][template["id"]] = template
+        self._write(data)
 
     def list_templates(self) -> List[Dict[str, Any]]:
         """列出所有预置(template) Pipelines"""

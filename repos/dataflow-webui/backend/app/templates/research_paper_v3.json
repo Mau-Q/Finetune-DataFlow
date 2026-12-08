@@ -1,0 +1,465 @@
+{
+  "id": "research-paper-v3-template-v1",
+  "name": "科研论文V3",
+  "tags": [
+    "template",
+    "research-paper-sft"
+  ],
+  "config": {
+    "file_path": "",
+    "input_dataset": {
+      "id": "",
+      "location": [
+        30.0,
+        160.0
+      ]
+    },
+    "operators": [
+      {
+        "name": "PaperCatalogFilter",
+        "location": [
+          350.0,
+          160.0
+        ],
+        "pipeline_role": "01 核验论文与划分，选择本次训练论文，冻结V3任务身份。",
+        "params": {
+          "init": [
+            {
+              "name": "config_path",
+              "value": ""
+            },
+            {
+              "name": "work_dir",
+              "value": ""
+            },
+            {
+              "name": "limit_papers",
+              "value": 400
+            },
+            {
+              "name": "paper_offset",
+              "value": 0
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_key",
+              "value": "source_path"
+            },
+            {
+              "name": "output_key",
+              "value": "native_run_dir"
+            }
+          ]
+        }
+      },
+      {
+        "name": "MinerUToEvidenceConverter",
+        "location": [
+          670.0,
+          160.0
+        ],
+        "pipeline_role": "02 解析PDF、提取页面并建立证据与表格索引；复用已核验解析归档。",
+        "params": {
+          "init": [
+            {
+              "name": "mineru_script",
+              "value": ""
+            },
+            {
+              "name": "output_dir",
+              "value": ""
+            },
+            {
+              "name": "evidence_cache_dir",
+              "value": ""
+            },
+            {
+              "name": "tier",
+              "value": "basic"
+            },
+            {
+              "name": "timeout_seconds",
+              "value": 1800
+            },
+            {
+              "name": "api_url",
+              "value": ""
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_key",
+              "value": "source_path"
+            },
+            {
+              "name": "output_key",
+              "value": "evidence_record"
+            }
+          ]
+        }
+      },
+      {
+        "name": "SFTTaskGenerator",
+        "location": [
+          990.0,
+          160.0
+        ],
+        "pipeline_role": "03 按四类任务组题，优先选择条件可比的实验结果。",
+        "params": {
+          "init": [],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_key",
+              "value": "evidence_record"
+            },
+            {
+              "name": "output_key",
+              "value": "slim_generation_input"
+            }
+          ]
+        }
+      },
+      {
+        "name": "FormatStrPromptedGenerator",
+        "location": [
+          1310.0,
+          160.0
+        ],
+        "pipeline_role": "04 精简JSON生成候选：答案只写一次，使用短引用，来源编号由程序补齐。",
+        "params": {
+          "init": [
+            {
+              "name": "llm_serving",
+              "value": null
+            },
+            {
+              "name": "system_prompt",
+              "value": null
+            },
+            {
+              "name": "prompt_template",
+              "value": null
+            },
+            {
+              "name": "json_schema",
+              "value": null
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "output_key",
+              "value": "generation_raw"
+            },
+            {
+              "name": "input_keys",
+              "value": {
+                "material": "slim_generation_input"
+              }
+            },
+            {
+              "name": "material",
+              "value": "slim_generation_input"
+            }
+          ]
+        }
+      },
+      {
+        "name": "GroundedSampleRefiner",
+        "location": [
+          1310.0,
+          390.0
+        ],
+        "pipeline_role": "05 还原引用、展开Alpaca字段，核验表格数值、单位及计算。",
+        "params": {
+          "init": [],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_key",
+              "value": "generation_raw"
+            },
+            {
+              "name": "output_key",
+              "value": "checked_sample"
+            },
+            {
+              "name": "output_instruction_key",
+              "value": "instruction"
+            },
+            {
+              "name": "output_input_key",
+              "value": "input"
+            },
+            {
+              "name": "output_response_key",
+              "value": "output"
+            }
+          ]
+        }
+      },
+      {
+        "name": "GeneralFilter",
+        "location": [
+          990.0,
+          390.0
+        ],
+        "pipeline_role": "06 过滤来源或数值校验失败的样本，保留可进入质量评估的候选。",
+        "params": {
+          "init": [
+            {
+              "name": "filter_rules",
+              "value": [
+                "lambda df: df['checked_sample'].map(lambda s: not s.get('hard_errors'))"
+              ]
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "HashDeduplicateFilter",
+        "location": [
+          670.0,
+          390.0
+        ],
+        "pipeline_role": "07 审核前精确去重：删除问题、证据和答案完全重复的候选。",
+        "params": {
+          "init": [
+            {
+              "name": "hash_func",
+              "value": "md5"
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_keys",
+              "value": [
+                "instruction",
+                "input",
+                "output"
+              ]
+            },
+            {
+              "name": "input_key",
+              "value": null
+            },
+            {
+              "name": "output_key",
+              "value": "hash_deduplicated_label"
+            }
+          ]
+        }
+      },
+      {
+        "name": "MinHashDeduplicateFilter",
+        "location": [
+          350.0,
+          390.0
+        ],
+        "pipeline_role": "08 审核前近似去重：按MinHash阈值去除高度相似的候选。",
+        "params": {
+          "init": [
+            {
+              "name": "num_perm",
+              "value": 128
+            },
+            {
+              "name": "threshold",
+              "value": 0.9
+            },
+            {
+              "name": "use_n_gram",
+              "value": true
+            },
+            {
+              "name": "ngram",
+              "value": 5
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_keys",
+              "value": [
+                "instruction",
+                "input",
+                "output"
+              ]
+            },
+            {
+              "name": "input_key",
+              "value": null
+            },
+            {
+              "name": "output_key",
+              "value": "minhash_deduplicated_label"
+            }
+          ]
+        }
+      },
+      {
+        "name": "SFTReviewBatchGenerator",
+        "location": [
+          350.0,
+          620.0
+        ],
+        "pipeline_role": "09 组建联合审核批次，为结果分析标注定量或定性模式。",
+        "params": {
+          "init": [
+            {
+              "name": "batch_size",
+              "value": 3
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_key",
+              "value": "checked_sample"
+            },
+            {
+              "name": "output_key",
+              "value": "joint_review_input"
+            }
+          ]
+        }
+      },
+      {
+        "name": "FormatStrPromptedGenerator",
+        "location": [
+          670.0,
+          620.0
+        ],
+        "pipeline_role": "10 联合评分与终审，分别核查定量和定性结果分析。",
+        "params": {
+          "init": [
+            {
+              "name": "llm_serving",
+              "value": null
+            },
+            {
+              "name": "system_prompt",
+              "value": null
+            },
+            {
+              "name": "prompt_template",
+              "value": null
+            },
+            {
+              "name": "json_schema",
+              "value": null
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "output_key",
+              "value": "final_review_raw"
+            },
+            {
+              "name": "input_keys",
+              "value": {
+                "material": "joint_review_input"
+              }
+            },
+            {
+              "name": "material",
+              "value": "joint_review_input"
+            }
+          ]
+        }
+      },
+      {
+        "name": "ReviewedSampleExporter",
+        "location": [
+          990.0,
+          620.0
+        ],
+        "pipeline_role": "11 执行审核、选样和发布复核，保存Alpaca、追溯与四类任务漏斗。",
+        "params": {
+          "init": [],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "input_key",
+              "value": "final_review_raw"
+            },
+            {
+              "name": "output_key",
+              "value": "selected_sample"
+            }
+          ]
+        }
+      },
+      {
+        "name": "PandasOperator",
+        "location": [
+          1310.0,
+          620.0
+        ],
+        "pipeline_role": "12 仅保留instruction、input、output，交给WebUI收录训练样本。",
+        "params": {
+          "init": [
+            {
+              "name": "process_fn",
+              "value": [
+                "lambda df: df.loc[:, [\"instruction\", \"input\", \"output\"]].copy()"
+              ]
+            }
+          ],
+          "run": [
+            {
+              "name": "storage",
+              "value": null
+            },
+            {
+              "name": "output_key",
+              "value": null
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

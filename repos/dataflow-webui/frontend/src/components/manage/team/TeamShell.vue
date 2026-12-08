@@ -3,10 +3,9 @@
     <section v-else-if="!ready" class="team-login">
         <div class="login-card">
             <div class="brand">DataFlow</div>
-            <h1>{{ development ? '本地开发工作区' : initialized ? '登录团队工作区' : '初始化团队工作区' }}</h1>
-            <button v-if="development" class="primary" :disabled="busy" @click="enterDevelopment">进入本地工作区</button>
-            <p v-if="!initialized && !development">
-                请在部署主机运行管理员初始化命令，然后刷新页面。账号由管理员创建或邀请。
+            <h1>{{ initialized ? '登录工作区' : '初始化管理员' }}</h1>
+            <p v-if="!initialized">
+                请在服务主机运行管理员初始化命令，设置 admin 密码后刷新页面。
             </p>
             <form v-if="initialized" @submit.prevent="login">
                 <label>账号<input v-model="name" autocomplete="username" required /></label
@@ -17,69 +16,69 @@
                         autocomplete="current-password"
                         required /></label
                 ><button class="primary" :disabled="busy">登录</button>
-                <details>
-                    <summary>接受邀请</summary>
-                    <label>一次性邀请码<input v-model="invitation" autocomplete="off" /></label
-                    ><button type="button" @click="accept">用上面的密码设置账号</button>
-                </details>
             </form>
             <p class="team-error" role="alert">{{ error }}</p>
         </div>
     </section>
     <div v-else class="team-shell" :class="{ dark: theme.theme === 'dark' }">
-        <button v-if="!project || !canDevelop" class="team-standalone-logout" @click="logout">退出</button>
+        <div v-if="user.projects.length > 1" class="project-switch">
+            <label>项目 <select :value="user.project" :disabled="busy" @change="switchProject">
+                <option v-for="p in user.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+            </select></label>
+        </div>
+        <button v-if="!showSidebar" class="team-standalone-logout" @click="logout">退出</button>
         <main>
-            <slot v-if="project && canDevelop" /><TeamWorkspace
-                v-else-if="project"
-                :user="user"
-                :project="project"
-                :selection="selection"
-                @refresh="load"
-            />
-            <div v-else class="team-empty">
-                暂无可用项目，请联系管理员分配项目权限。<TeamWorkspace
-                    v-if="user.admin"
-                    :user="user"
-                    :project="null"
-                    @refresh="load"
+            <slot v-if="showSidebar" />
+            <template v-else>
+                <nav v-if="workspaceEntries.length" class="standalone-nav" aria-label="团队功能">
+                    <router-link v-for="entry in workspaceEntries" :key="entry" :to="{ name: entry }"
+                        :class="{ selected: !accountPage && activeWorkspacePage === entry }">{{ workspacePages[entry].title }}</router-link>
+                    <button :class="{ selected: accountPage }" @click="openStandalone(teamManagementRoute)">
+                        {{ canManageTeam(user, project) ? '成员与权限' : '我的账号' }}
+                    </button>
+                </nav>
+                <TeamWorkspace
+                    v-if="workspaceEntries.length && !accountPage"
+                    :key="route.fullPath"
                 />
-            </div>
+                <template v-else>
+                    <p v-if="!project" class="team-empty">暂无可用项目，请联系管理员分配项目权限。</p>
+                    <TeamManagement />
+                </template>
+            </template>
         </main>
         <p v-if="error" class="team-toast" role="alert">{{ error }}</p>
     </div>
 </template>
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, provide } from 'vue'
+import { ref, computed, onMounted, provide } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { team, request } from './client'
-import { shouldAutoLogin, markLoggedOut, clearLoggedOut } from './developmentSession.js'
 import { useTheme } from '@/stores/theme'
 import TeamWorkspace from './TeamWorkspace.vue'
+import TeamManagement from './TeamManagement.vue'
+import { canManageTeam, hasModule, teamManagementRoute, visibleWorkspacePages, workspacePages } from './permissions'
+const route = useRoute()
+const router = useRouter()
 const theme = useTheme(),
     local = ref(false),
-    development = ref(false),
     ready = ref(false),
     initialized = ref(false),
     user = ref({ projects: [] }),
     name = ref(''),
     password = ref(''),
-    invitation = ref(''),
     error = ref(''),
-    busy = ref(false),
-    workspace = ref(false)
-const selection = ref(null)
-const canLeave=()=>window.dispatchEvent(new Event('dataflow-before-workspace-change',{cancelable:true}))
-function showWorkspace(value){if(value===workspace.value)return true;if(!canLeave())return false;workspace.value=value;return true}
-const onOpen = (e) => {
-    if(!canLeave())return
-    selection.value = e.detail
-    workspace.value = true
+    busy = ref(false)
+const canLeave = () => window.dispatchEvent(new Event('dataflow-before-workspace-change', { cancelable: true }))
+const project = computed(() => user.value.projects.find((p) => p.id === user.value.project)),
+    showSidebar = computed(() => user.value.admin || hasModule(project.value)),
+    accountPage = computed(() => route.path.replace(/\/$/, '') === teamManagementRoute)
+const workspaceEntries = computed(() => visibleWorkspacePages(project.value))
+const activeWorkspacePage = computed(() => route.meta.workspacePage ?? workspaceEntries.value[0])
+function openStandalone(path) {
+    router.push(path)
 }
-onMounted(() => window.addEventListener('dataflow-team-open', onOpen))
-onBeforeUnmount(() => window.removeEventListener('dataflow-team-open', onOpen))
-const project = computed(() => user.value.projects.find((p) => p.id === team.project)),
-    roles = computed(() => project.value?.roles || []),
-    canDevelop = computed(() => roles.value.some((r) => ['manage', 'develop'].includes(r)))
-provide('teamWorkspace', { active: workspace, user, project, selection, show: showWorkspace, refresh: load, logout })
+provide('teamWorkspace', { user, project, refresh: load, logout })
 async function action(fn) {
     busy.value = true
     error.value = ''
@@ -100,42 +99,32 @@ async function load() {
     theme.reviseTheme(preferences.theme||'light')
     ready.value = true
 }
+async function switchProject(event) {
+    const next = event.target.value
+    event.target.value = user.value.project
+    if (!canLeave() || next === user.value.project) return
+    await action(async () => {
+        await request('/team/project', { project: next })
+        window.location.reload()
+    })
+}
 async function login() {
     await action(async () => {
         const r = await request('/team/login', { name: name.value, password: password.value })
         team.csrf = r.csrf
         password.value = ''
-        clearLoggedOut(sessionStorage)
         await load()
-        if (!team.project && user.value.projects.length) {
+        if (!project.value && user.value.projects.length) {
             await request('/team/project', { project: user.value.projects[0].id })
             await load()
         }
-    })
-}
-async function accept() {
-    await action(async () => {
-        await request('/team/accept', { invitation: invitation.value, password: password.value })
-        invitation.value = ''
-        password.value = ''
-        error.value = '账号已设置，请登录。'
     })
 }
 async function logout() {
     if(!canLeave())return
     await action(async () => {
         await request('/team/logout', {})
-        markLoggedOut(sessionStorage)
         window.location.reload()
-    })
-}
-async function enterDevelopment() {
-    await action(async () => {
-        const result = await request('/team/dev-login', {})
-        team.csrf = result.csrf
-        clearLoggedOut(sessionStorage)
-        initialized.value = true
-        await load()
     })
 }
 onMounted(async () => {
@@ -151,18 +140,11 @@ onMounted(async () => {
             return
         }
         team.enabled = true
-        development.value = status.development === true
-        team.development = development.value
+        team.localMode = status.local === true
         initialized.value = status.initialized
         if (initialized.value) {
             try { await load(); return }
             catch (e) { if (e.status !== 401) throw e }
-        }
-        if (shouldAutoLogin(status, sessionStorage)) {
-            const result = await request('/team/dev-login', {})
-            team.csrf = result.csrf
-            initialized.value = true
-            await load()
         }
     })
 })
@@ -196,6 +178,10 @@ onMounted(async () => {
     display: flex;
     flex-direction: column;
 }
+.project-switch { padding: 6px 16px; }
+.standalone-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 90px 0 24px; }
+.standalone-nav a { color: inherit; padding: 7px 12px; border-radius: 6px; text-decoration: none; }
+.standalone-nav a.selected { color: var(--team-accent); background: color-mix(in srgb, var(--team-accent) 10%, var(--team-panel)); }
 .team-standalone-logout { position: fixed; top: 12px; right: 18px; z-index: 10; }
 .team-shell > main {
     position: relative;

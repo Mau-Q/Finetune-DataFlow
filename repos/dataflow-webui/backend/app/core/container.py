@@ -73,6 +73,7 @@ class AppContainer:
             install_templates(self)
             from app.services.paper_multitask import install
             install(self)
+            self.pipeline_registry.install_research_v3_template()
 
 
 

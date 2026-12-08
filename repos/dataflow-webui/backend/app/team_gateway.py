@@ -6,11 +6,13 @@ import re
 import os
 from pathlib import Path
 import secrets
+import httpx
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from app.services.data_library import LibraryError
 from app.services.team_store import TeamStore, digest, password_hash, verify
+from app.services.team_permissions import GROUPS, LEGACY, canonical_grants, effective, required_permissions
 from app.services.project_workers import Workers
 from app.services.development_access import require_local
 
@@ -28,38 +30,34 @@ def clean_secrets(obj):
     return obj
 
 
-def policy(path, method, roles, *, local=False):
+def policy(path, method, permissions, *, local=False):
     """Fail closed. Adding a route requires updating the audited LAN inventory."""
     inventory=json.loads((BACKEND/'app/team_routes.json').read_text('utf-8'))
     def matches(route):
         pattern=re.sub(r'\{[^}]+\}', '[^/]+', route['path'])
         return re.fullmatch(pattern,path) and (route['method']==method or method=='HEAD' and route['method']=='GET')
-    if not any(matches(route) for route in inventory):raise LibraryError('团队模式未开放此入口',403)
-    if path.startswith('/api/v1/team-data/'):
-        if '/reviews' in path and method=='GET':return
-        if path.endswith('/reopen') and set(roles)&{'manage','develop'}:return
-        if path.endswith('/release') and set(roles)&{'manage','develop'}:return
-        if any(path.endswith('/'+s) for s in ('claim','release','save','submit','revise','reopen')):
-            if 'review' in roles:return
-        elif set(roles)&{'manage','develop'}:return
-        raise LibraryError('无此操作权限',403)
-    if not set(roles)&{'manage','develop'}:raise LibraryError('需要项目开发权限',403)
-    route = path.removeprefix('/api/v1/').split('/')[0]
-    if route not in {'library','datasets','operators','tasks','pipelines','prompts','serving','text2sql_database','text2sql_database_manager','json_schemas','generation','multimodal','training'}:
-        raise LibraryError('团队模式未开放此入口',403)
+    route=next((record for record in inventory if matches(record)),None)
+    if route is None:raise LibraryError('团队模式未开放此入口',403)
+    grants=required_permissions(route['path'],method)
+    if not grants & permissions:raise LibraryError('未获此功能的操作权限',403)
+    if route['path']=='/api/v1/team-data/reviews/{bid}/derive' and 'datasets.edit' not in permissions:
+        raise LibraryError('整理通过样本需要编辑生成数据集权限',403)
+    if route['path'].endswith('/{operation}'):
+        operation=path.rsplit('/',1)[1]
+        if operation=='reopen' and 'reviews.manage' in permissions:return
+        if operation=='release' and 'reviews.manage' in permissions:return
+        if operation in {'claim','release','save','submit'} and 'reviews.participate' in permissions:return
+        if operation=='revise' and {'reviews.participate','datasets.edit'}<=permissions:return
+        raise LibraryError('未获此评测操作的权限',403)
     if local:
         return
-    if any(part in path for part in ('choose-local','import-local','list_dir','/result-storage/choose','/materials/register','/results/import')) or (route=='datasets' and method=='POST' and path.rstrip('/')=='/api/v1/datasets'):
+    root = path.removeprefix('/api/v1/').split('/')[0]
+    if any(part in path for part in ('choose-local','import-local','list_dir','/result-storage/choose','/materials/register','/results/import')) or (root=='datasets' and method=='POST' and path.rstrip('/')=='/api/v1/datasets'):
         raise LibraryError('请使用上传，团队模式不开放任意主机路径',403)
-    if route in {'text2sql_database','text2sql_database_manager'}:
-        raise LibraryError('团队模式未开放主机数据库入口',403)
-    if path.startswith('/api/v1/training/host'):
-        if 'manage' not in roles:raise LibraryError('需要项目管理权限',403)
 
 
-def create_gateway(state=None, workers=None, secure=None, development=None, workspace=None):
-    development = development if development is not None else os.environ.get("DATAFLOW_DEV_AUTO_LOGIN") == "1"
-    workspace = Path(workspace or os.environ.get('DATAFLOW_WORKSPACE_DIR') or BACKEND).resolve()
+def create_gateway(state=None, workers=None, secure=None, local_mode=None):
+    local_mode = local_mode if local_mode is not None else os.environ.get("DATAFLOW_LOCAL_MODE") == "1"
     store=TeamStore(state or os.environ.get('DATAFLOW_TEAM_DIR',BACKEND/'data/collaboration'))
     workers=workers or Workers(store.root)
     secure=secure if secure is not None else os.environ.get('DATAFLOW_COOKIE_SECURE','1')=='1'
@@ -78,12 +76,12 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
 
     @app.middleware('http')
     async def security(request,call_next):
-        if development:
+        if local_mode:
             try:
                 require_local(request)
             except LibraryError as exc:
                 return JSONResponse({'detail':str(exc)},status_code=exc.status)
-        # Mutations require an explicit same-origin Origin even on login/accept.
+        # Mutations require an explicit same-origin Origin, including login.
         if request.method not in {'GET','HEAD','OPTIONS'}:
             origin=request.headers.get('origin','')
             expected=str(request.base_url).rstrip('/')
@@ -92,14 +90,17 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
         response=await call_next(request)
         response.headers['X-Content-Type-Options']='nosniff'
         response.headers['Referrer-Policy']='same-origin'
-        response.headers['X-Frame-Options']='DENY'
+        # Review context is an authenticated, same-origin preview. Other responses
+        # must remain unavailable to frames.
+        review_context=re.fullmatch(r'/api/v1/team-data/reviews/[^/]+/items/[^/]+/context/[^/]+',request.url.path)
+        response.headers['X-Frame-Options']='SAMEORIGIN' if review_context else 'DENY'
         if request.url.path.startswith(('/api/','/team/')):response.headers['Cache-Control']='no-store'
+        elif request.url.path in {'/', '/index.html'} and response.status_code in {200,304}:
+            response.headers['Cache-Control']='no-cache'
         return response
 
     def actor(request,write=True):
         user=store.identity(request.cookies.get('df_session'))
-        if not development and user['id'] == 'local-development':
-            raise LibraryError('开发会话不可用于普通登录模式', 401)
         if write and request.method not in {'GET','HEAD'} and not secrets.compare_digest(request.headers.get('x-csrf-token',''),user['csrf']):
             raise LibraryError('会话校验失败，请刷新',403)
         return user
@@ -170,18 +171,7 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
 
     @app.get('/team/status')
     def status():
-        with store.tx() as c:initialized=bool(c.execute('SELECT 1 FROM users').fetchone())
-        return {'mode':'lan','initialized':initialized,'development':development}
-
-    @app.post('/team/dev-login')
-    async def development_login(request:Request):
-        if not development:
-            raise LibraryError('开发自动登录未启用', 404)
-        require_local(request)
-        token, csrf = store.development_login(workspace)
-        response = JSONResponse({'csrf':csrf})
-        response.set_cookie('df_session',token,httponly=True,secure=secure,samesite='strict',max_age=43200)
-        return response
+        return {'mode': 'lan', 'initialized': store.is_initialized(), 'local': local_mode}
 
     @app.post('/team/login')
     async def login(request:Request):
@@ -191,14 +181,10 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
         result.set_cookie('df_session',token,httponly=True,secure=secure,samesite='strict',max_age=43200)
         return result
 
-    @app.post('/team/accept')
-    async def accept(request:Request):
-        body=await object_body(request);store.accept(body.get('invitation',''),body.get('password'));return {'ok':True}
-
     @app.get('/team/me')
     def me(request:Request):
         user=actor(request)
-        return dict(user,projects=store.projects(user['id']))
+        return dict(user, projects=store.projects(user['id']), permission_groups=GROUPS)
 
     @app.post('/team/logout')
     def logout(request:Request):
@@ -259,12 +245,72 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
     def users(request:Request):
         user=actor(request)
         if not user['admin']:raise LibraryError('需要系统管理权限',403)
-        with store.tx() as c:return [dict(r) for r in c.execute('SELECT id,name,admin,enabled FROM users')]
+        with store.tx() as c:
+            return [
+                dict(row, protected=bool(row['admin']))
+                for row in c.execute("""SELECT id,name,admin,enabled,
+                    (password='unusable') AS needs_password FROM users""")
+            ]
 
-    @app.post('/team/invitations')
-    async def invite(request:Request):
-        user=actor(request);body=await object_body(request)
-        return store.invite(user,body.get('name'),body.get('admin',False),body.get('ttl',3600),body.get('reset'))
+    def permission_catalog():
+        entries = store.permission_templates()
+        return {'groups': GROUPS, 'templates': {entry['name']: entry['permissions'] for entry in entries},
+                'template_entries': entries}
+
+    @app.get('/team/permissions')
+    def permissions(request:Request):
+        if not actor(request)['admin']:raise LibraryError('需要系统管理权限',403)
+        return permission_catalog()
+
+    @app.post('/team/permissions/templates')
+    async def create_permission_template(request:Request):
+        if not actor(request)['admin']:raise LibraryError('需要系统管理权限',403)
+        body = await object_body(request)
+        store.save_permission_template(body.get('name'), body.get('permissions'))
+        return permission_catalog()
+
+    @app.put('/team/permissions/templates/{template_id}')
+    async def update_permission_template(request:Request, template_id:str):
+        if not actor(request)['admin']:raise LibraryError('需要系统管理权限',403)
+        body = await object_body(request)
+        store.save_permission_template(body.get('name'), body.get('permissions'),
+                                       template_id=template_id, version=body.get('version'))
+        return permission_catalog()
+
+    @app.delete('/team/permissions/templates/{template_id}')
+    def delete_permission_template(request:Request, template_id:str, version:int):
+        if not actor(request)['admin']:raise LibraryError('需要系统管理权限',403)
+        store.delete_permission_template(template_id, version)
+        return permission_catalog()
+
+    @app.post('/team/users', status_code=201)
+    async def create_user(request:Request):
+        user = actor(request)
+        if not user['admin']:
+            raise LibraryError('需要系统管理权限', 403)
+        body = await object_body(request)
+        if body.get('admin', False) is not False:
+            raise LibraryError('只能创建普通用户')
+        return store.create_user(user, body.get('name'), body.get('password'), body.get('project_grants'))
+
+    @app.put('/team/users/{uid}/password')
+    async def reset_user_password(uid:str, request:Request):
+        user = actor(request)
+        body = await object_body(request)
+        store.reset_user_password(user, uid, body.get('password'))
+        return {'ok':True}
+
+    @app.delete('/team/users/{uid}')
+    def delete_user(uid:str, request:Request):
+        store.delete_user(actor(request), uid)
+        return {'ok':True}
+
+    @app.put('/team/users/{uid}/project-grants')
+    async def update_project_grants(uid:str,request:Request):
+        user=actor(request)
+        body=await object_body(request)
+        store.update_project_grants(user,uid,body.get('project_grants'))
+        return {'ok':True}
 
     @app.post('/team/users/{uid}/enabled')
     async def enabled(uid:str,request:Request):
@@ -275,25 +321,43 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
     @app.get('/team/projects/{pid}/reviewers')
     def eligible_reviewers(pid:str,request:Request):
         user=actor(request);project=store.access(user['id'],pid)
-        if not set(project['roles'])&{'manage','develop'}:raise LibraryError('需要开发权限',403)
+        if 'reviews.manage' not in project['permissions']:raise LibraryError('需要管理评测批次与分配任务权限',403)
         with store.tx() as c:
-            return [{'id':r['id'],'name':r['name']} for r in c.execute('SELECT u.id,u.name,m.roles FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND u.enabled=1',(pid,)) if 'review' in r['roles'].split(',')]
+            return [{'id':r['id'],'name':r['name']} for r in c.execute('SELECT u.id,u.name,m.roles FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND u.enabled=1',(pid,)) if 'reviews.participate' in effective(r['roles'].split(','))]
 
     @app.get('/team/projects/{pid}/members')
     def members(pid:str,request:Request):
-        user=actor(request);project=store.access(user['id'],pid)
-        if 'manage' not in project['roles']:raise LibraryError('需要项目管理权限',403)
-        with store.tx() as c:return [dict(r,roles=r['roles'].split(',')) for r in c.execute('SELECT m.user,u.name,m.roles,m.version FROM members m JOIN users u ON u.id=m.user WHERE project=?',(pid,))]
+        if not actor(request)['admin']:raise LibraryError('需要系统管理权限',403)
+        with store.tx() as c:
+            members=[]
+            for row in c.execute('SELECT m.user,u.name,m.roles,m.version FROM members m JOIN users u ON u.id=m.user WHERE project=?',(pid,)):
+                stored=set(filter(None,row['roles'].split(',')))
+                grants=effective(stored) if stored & LEGACY else canonical_grants(stored)
+                members.append({'user':row['user'],'name':row['name'],'version':row['version'],
+                                'permissions':sorted(grants),'effective_permissions':sorted(effective(grants))})
+            return members
 
     @app.put('/team/projects/{pid}/members/{uid}')
     async def member(pid:str,uid:str,request:Request):
-        user=actor(request);body=await object_body(request);store.member(user,pid,uid,body.get('roles'),body.get('version'));return {'ok':True}
+        user=actor(request);body=await object_body(request)
+        grants=store.validate_permissions(body['permissions']) if 'permissions' in body else body.get('roles')
+        store.member(user,pid,uid,sorted(grants) if isinstance(grants,set) else grants,body.get('version'));return {'ok':True}
 
     @app.get('/team/audit')
     def audit(request:Request,project:str):
         user=actor(request);p=store.access(user['id'],project)
-        if 'manage' not in p['roles']:raise LibraryError('需要项目管理权限',403)
-        with store.tx() as c:return [dict(r) for r in c.execute('SELECT * FROM audit WHERE project=? ORDER BY id DESC LIMIT 200',(project,))]
+        if 'project.audit' not in p['permissions']:raise LibraryError('需要查看项目审计权限',403)
+        with store.tx() as c:
+            return [dict(row) for row in c.execute("""
+                SELECT audit.*, COALESCE(actor_user.name, old_actor.name, audit.actor) AS actor_name,
+                       COALESCE(object_user.name, old_object.name, audit.object) AS object_name
+                FROM audit
+                LEFT JOIN users actor_user ON actor_user.id = audit.actor
+                LEFT JOIN deleted_users old_actor ON old_actor.id = audit.actor
+                LEFT JOIN users object_user ON object_user.id = audit.object
+                LEFT JOIN deleted_users old_object ON old_object.id = audit.object
+                WHERE audit.project = ? ORDER BY audit.id DESC LIMIT 200
+            """, (project,))]
 
     @app.api_route('/api/v1/preferences/',methods=['GET','POST'])
     async def preferences(request:Request):
@@ -310,13 +374,23 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
         user=actor(request);pid=request.headers.get('x-project-id') or user['project']
         if not pid:raise LibraryError('请选择项目',400)
         project=store.access(user['id'],pid)
-        policy(request.url.path,request.method,project['roles'],local=development)
+        permissions=project['permissions']
+        serving_write = request.url.path.startswith('/api/v1/serving/') and request.method not in {'GET', 'HEAD'}
+        # Legacy developers could manage and test their own personal Serving.
+        legacy_personal_serving = serving_write and 'develop' in project['roles'] and 'manage' not in project['roles']
+        if legacy_personal_serving:
+            permissions = permissions | {'models.manage', 'models.call'}
+        policy(request.url.path,request.method,permissions,local=local_mode)
         body=await request.body()
         payload = {}
+        default_storage_only = (request.url.path == '/api/v1/tasks/result-storage/check'
+                                and 'project.storage' not in permissions)
         # Host paths may only be referenced if they are managed by this project.
-        if body and 'application/json' in request.headers.get('content-type',''):
+        if body and (default_storage_only or 'application/json' in request.headers.get('content-type','')):
             try:payload=json.loads(body)
             except ValueError:raise LibraryError('JSON 无效')
+            if default_storage_only and isinstance(payload, dict) and payload.get('output_root') is not None:
+                raise LibraryError('当前权限只能检查项目默认结果目录', 403)
             def check_paths(value):
                 if isinstance(value,dict):
                     for key,v in value.items():
@@ -327,28 +401,60 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
                         check_paths(v)
                 elif isinstance(value,list):
                     for v in value:check_paths(v)
-            if not development:
+            if not local_mode:
                 check_paths(payload)
-        if request.url.path=='/api/v1/team-data/reviews' and request.method=='POST':
-            for reviewer in payload.get('reviewers',[]):
-                if 'review' not in store.access(reviewer,pid)['roles']:raise LibraryError('评测成员未获当前项目评测权限',400)
-        if request.url.path.startswith('/api/v1/serving') and request.method not in {'GET', 'HEAD'} and 'manage' not in project['roles']:
+        if request.method=='POST':
+            if request.url.path=='/api/v1/team-data/reviews':
+                reviewers = payload.get('reviewers', []) if isinstance(payload, dict) else []
+            elif re.fullmatch(r'/api/v1/team-data/reviews/[^/]+/assign', request.url.path):
+                plan = payload if isinstance(payload, dict) else {}
+                if 'item_id' in plan:
+                    assignments = [plan]
+                else:
+                    assignments = plan.get('allocations', [])
+                if not isinstance(assignments, list) or any(not isinstance(entry, dict) for entry in assignments):
+                    raise LibraryError('分配计划无效')
+                reviewers = [entry.get('reviewer') for entry in assignments]
+            else:
+                reviewers = []
+            if not isinstance(reviewers, list) or any(not isinstance(uid, str) or not uid for uid in reviewers):
+                raise LibraryError('评测成员无效')
+            if reviewers:
+                # Use active project memberships, including an explicit enabled check.
+                with store.tx() as c:
+                    eligible = {r['id']: r['name'] for r in c.execute(
+                        'SELECT u.id,u.name,m.roles FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND u.enabled=1',
+                        (pid,)
+                    ) if 'reviews.participate' in effective(r['roles'].split(','))}
+                if any(uid not in eligible for uid in reviewers):
+                    raise LibraryError('评测成员未获当前项目评测权限或账号不可用',400)
+                if request.url.path.endswith('/assign'):
+                    payload['reviewer_names'] = {uid: eligible[uid] for uid in reviewers}
+                    body = json.dumps(payload).encode()
+
+        if serving_write and 'manage' not in project['roles']:
             import yaml
             from app.services.personal_execution import values, personal
             registry_path = Path(project['root']) / 'data/serving_registry.yaml'
             records = yaml.safe_load(registry_path.read_text('utf-8')) or {} if registry_path.exists() else {}
             sid = request.url.path.removeprefix('/api/v1/serving/').split('/')[0]
             existing = records.get(sid)
-            if existing and (not personal(existing) or existing.get('owner') != user['id']):
+            if existing and personal(existing) and existing.get('owner') != user['id']:
                 raise LibraryError('只能修改或测试自己的个人 Serving', 403)
             proposed = values(existing or {})
             submitted = payload if isinstance(payload, list) else payload.get('params', [])
             if isinstance(submitted, list):
                 proposed.update({p['name']: p.get('value') for p in submitted if isinstance(p, dict) and 'name' in p})
-            if proposed.get('execution_location') != 'personal':
+            if legacy_personal_serving and ((existing and not personal(existing)) or proposed.get('execution_location') != 'personal'):
                 raise LibraryError('服务器 Serving 需要项目管理权限', 403)
         headers={k:v for k,v in request.headers.items() if k.lower() in {'content-type','accept','if-match'}}
-        headers.update({'x-team-user':user['id'],'x-team-roles':','.join(project['roles'])})
+        worker_roles=['team-grants']
+        if 'reviews.manage' in permissions:
+            worker_roles.append('develop')
+        if 'reviews.participate' in permissions:
+            worker_roles.append('review')
+        worker_roles.extend(sorted(permissions & {'datasets.export','reviews.export'}))
+        headers.update({'x-team-user':user['id'],'x-team-roles':','.join(worker_roles)})
         # Serialize gateway writes per project; workers retain their own file/DB locks.
         async with app.state.write_locks.setdefault(pid,asyncio.Lock()):
             versioned = not request.url.path.startswith('/api/v1/team-data/')
@@ -359,7 +465,10 @@ def create_gateway(state=None, workers=None, secure=None, development=None, work
                 raise LibraryError('内容已更新，请刷新后保留并重新提交编辑',409)
             client=await workers.client(project)
             async with client:
-                response=await client.request(request.method,request.url.path,params=request.query_params,content=body,headers=headers)
+                try:
+                    response=await client.request(request.method,request.url.path,params=request.query_params,content=body,headers=headers)
+                except httpx.TimeoutException as exc:
+                    raise LibraryError('项目服务响应超时。操作可能仍在后台完成，请刷新列表确认后再重试。',504) from exc
             effective_status=response.status_code
             if 'application/json' in response.headers.get('content-type',''):
                 result=response.json()

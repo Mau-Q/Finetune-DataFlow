@@ -3,21 +3,24 @@
         <nav v-if="detailId" class="breadcrumbs" aria-label="数据集导航"><button @click="backToList">← {{ isSources ? '原始数据集' : '生成数据集' }}</button><span>/</span><span>{{ selected?.name || '数据集详情' }}</span></nav>
         <DatasetQuickPreview :dataset="quickPreview" :theme="theme" @close="quickPreview = null" @open="openPreviewDataset" />
         <header v-if="!detailId">
-            <div><h1>{{ isSources ? '原始数据集' : '生成数据集' }} <span class="count">{{ records.length }}</span></h1><p>{{ isSources ? '选择数据集，查看原文件与内容。' : '查看生成样本，整理训练数据。' }}</p></div>
-            <div class="toolbar"><button :disabled="busy" @click="reload">刷新</button><button class="primary" @click="openCreate">{{ isSources ? '＋ 添加数据集' : '＋ 新建数据集' }}</button></div>
+            <div><h1>{{ isSources ? '原始数据集' : '生成数据集' }} <span class="count">{{ records.length }}</span></h1><p>{{ lineageOnly ? '选择数据集，查看生成任务与产物。' : isSources ? '选择数据集，查看原文件与内容。' : '查看生成样本，整理训练数据。' }}</p></div>
+            <div class="toolbar"><button :disabled="busy" @click="reload">刷新</button><button v-if="can(isSources ? 'sources.import' : 'datasets.edit')" class="primary" @click="openCreate">{{ isSources ? '＋ 添加数据集' : '＋ 新建数据集' }}</button></div>
         </header>
         <p v-if="error" role="alert" class="notice error">{{ error }}</p><p v-if="notice" role="status" class="notice">{{ notice }}</p>
         <section v-if="!detailId && (records.length || loading)" class="dataset-catalog">
-            <dataset-filters v-model="filters" :mode="mode" :theme="theme" :count="filtered.length" :total="records.length" />
+            <div v-if="lineageOnly" class="lineage-search">
+                <label>名称搜索<input v-model="filters.search" type="search" placeholder="搜索数据集名称" /></label>
+            </div>
+            <dataset-filters v-else v-model="filters" :mode="mode" :theme="theme" :count="filtered.length" :total="records.length" />
             <div class="table-scroll"><table class="dataset-table">
-                <thead><tr><th scope="col">数据集名称</th><th scope="col">{{ isSources ? '数据形式' : '数据类型' }}</th><th scope="col">{{ isSources ? '数量' : '样本数' }}</th><th v-if="isSources && isTeam" scope="col">生成情况</th><th v-if="!isSources" scope="col">发布版本</th><th scope="col">更新时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                <thead><tr><th scope="col">数据集名称</th><th v-if="!lineageOnly" scope="col">{{ isSources ? '数据形式' : '数据类型' }}</th><th v-if="!lineageOnly" scope="col">{{ isSources ? '数量' : '样本数' }}</th><th v-if="isSources && canLineage" scope="col">生成情况</th><th v-if="!isSources" scope="col">发布版本</th><th v-if="!lineageOnly" scope="col">更新时间</th><th v-if="!lineageOnly" scope="col"><span class="sr-only">操作</span></th></tr></thead>
                 <tbody><tr v-for="item in filtered" :key="item.id">
-                    <td><router-link :to="detailLocation(item.id)" @click="rememberListPosition"><span class="record-icon" aria-hidden="true">{{ isSources ? '▤' : '◫' }}</span>{{ item.name }}</router-link></td>
-                    <td>{{ isSources ? sourceType(item) : `${modalityLabel(item.modality)} ${(item.training_type || 'sft').toUpperCase()}` }}</td>
-                    <td>{{ isSources ? sourceCount(item) : `${(item.row_count || 0).toLocaleString('zh-CN')} 条` }}</td>
-                    <td v-if="isSources && isTeam"><button class="progress-button" @click="teamOpen('sources',item.id)">{{ progressLabel(item.id) }}</button></td><td v-if="!isSources">{{ releaseLabel(item) }}</td>
-                    <td class="time-cell" :title="timeTitle(item)">{{ formatTime(item.updated_at) }}</td>
-                    <td class="open-cell"><button v-if="!isSources" @click="quickPreview = item">预览</button><router-link :to="detailLocation(item.id)" :aria-label="`查看 ${item.name}`" @click="rememberListPosition">查看 →</router-link><template v-if="isTeam && !isSources"><button @click="teamOpen('reviews',item.id)">人工评测</button><button @click="teamOpen('exports',item.id)">导出</button></template></td>
+                    <td><strong v-if="lineageOnly">{{ item.name }}</strong><router-link v-else :to="detailLocation(item.id)" @click="rememberListPosition"><span class="record-icon" aria-hidden="true">{{ isSources ? '▤' : '◫' }}</span>{{ item.name }}</router-link></td>
+                    <td v-if="!lineageOnly">{{ isSources ? sourceType(item) : `${modalityLabel(item.modality)} ${(item.training_type || 'sft').toUpperCase()}` }}</td>
+                    <td v-if="!lineageOnly">{{ isSources ? sourceCount(item) : `${(item.row_count || 0).toLocaleString('zh-CN')} 条` }}</td>
+                    <td v-if="isSources && canLineage"><button class="progress-button" :aria-label="`查看 ${item.name} 的生成情况`" @click="openLineage(item)">{{ progressLabel(item.id) }}</button></td><td v-if="!isSources">{{ releaseLabel(item) }}</td>
+                    <td v-if="!lineageOnly" class="time-cell" :title="timeTitle(item)">{{ formatTime(item.updated_at) }}</td>
+                    <td v-if="!lineageOnly" class="open-cell"><button v-if="!isSources" @click="quickPreview = item">预览</button><router-link :to="detailLocation(item.id)" :aria-label="`查看 ${item.name}`" @click="rememberListPosition">查看 →</router-link><template v-if="isTeam && !isSources"><button v-if="can('reviews.manage')" @click="teamOpen('reviews',item.id)">人工评测</button><button v-if="can('datasets.export')" @click="teamOpen('exports',item.id)">导出</button></template></td>
                 </tr></tbody>
             </table></div>
             <p v-if="!filtered.length" class="empty-small">{{ loading ? '正在加载…' : '没有匹配的数据集' }}</p>
@@ -25,7 +28,7 @@
         <div v-else-if="detailId" class="dataset-detail">
             <section class="detail" v-if="selected" :aria-busy="loading">
                 <p v-if="loading" class="help" role="status">正在刷新数据集…</p>
-                <div class="detail-heading"><div><h2>{{ selected.name }}</h2><p>{{ isSources ? `${sourceType(selected)} · ${sourceCount(selected)}` : `${modalityLabel(selected.modality)} · ${(selected.training_type || 'sft').toUpperCase()} · ${selected.row_count} 条` }}</p></div><div class="toolbar"><button v-if="isTeam" @click="teamOpen(isSources?'sources':'reviews',selected.id)">{{ isSources?'生成情况':'人工评测' }}</button><button v-if="isTeam && !isSources" @click="teamOpen('exports',selected.id)">导出</button><button v-if="!isSources" @click="openImport">导入数据</button></div></div>
+                <div class="detail-heading"><div><h2>{{ selected.name }}</h2><p>{{ isSources ? `${sourceType(selected)} · ${sourceCount(selected)}` : `${modalityLabel(selected.modality)} · ${(selected.training_type || 'sft').toUpperCase()} · ${selected.row_count} 条` }}</p></div><div class="toolbar"><button v-if="isTeam && can(isSources ? 'lineage.view' : 'reviews.manage')" @click="isSources ? openLineage(selected) : teamOpen('reviews', selected.id)">{{ isSources?'生成情况':'人工评测' }}</button><button v-if="isTeam && !isSources && can('datasets.export')" @click="teamOpen('exports',selected.id)">导出</button><button v-if="!isSources && can('datasets.edit')" @click="openImport">导入数据</button></div></div>
                 <template v-if="isSources && hasSourceFiles">
                     <div class="source-layout">
                         <div class="file-list"><button v-for="(row, i) in sourceRows" :key="i" :class="{ active: sourceIndex === i }" @click="selectSource(i)"><span>{{ offset + i + 1 }}</span><strong :title="row.source_name || row.source">{{ sourceName(row) }}</strong></button></div>
@@ -62,7 +65,7 @@
                     </details>
                 </template>
                 <div v-if="total > 20" class="pagination"><button :disabled="busy || offset === 0" @click="page(-20)">上一页</button><span>{{ offset + 1 }}–{{ Math.min(offset + 20, total) }} / {{ total }}</span><button :disabled="busy || offset + 20 >= total" @click="page(20)">下一页</button></div>
-                <details v-if="isSources && sourceRows[sourceIndex]?.material_id" :key="sourceRows[sourceIndex].material_id" class="advanced" @toggle="loadFileMetadata">
+                <details v-if="isSources && can('sources.edit') && sourceRows[sourceIndex]?.material_id" :key="sourceRows[sourceIndex].material_id" class="advanced" @toggle="loadFileMetadata">
                     <summary>编辑文件信息</summary>
                     <form v-if="fileMetadata" @submit.prevent="saveFileMetadata" class="file-metadata">
                         <label>名称<input v-model="fileMetadata.name" required maxlength="240" /></label><label>分组<input v-model="fileMetadata.group" maxlength="120" /></label>
@@ -102,7 +105,47 @@
             </section>
             <section v-else class="empty"><h2>{{ loading ? '正在加载数据集…' : '无法打开数据集' }}</h2><p v-if="!loading">请返回列表选择数据集，或刷新重试。</p><button v-if="!loading" @click="backToList">返回列表</button></section>
         </div>
-        <section v-else-if="!error" class="empty full-empty"><div class="empty-icon">{{ isSources ? '▤' : '◫' }}</div><h2>{{ isSources ? '添加第一份原始数据集' : '还没有生成数据集' }}</h2><p>{{ isSources ? '导入 PDF、图片或已有数据文件。' : '创建数据集后，可导入已有训练样本。' }}</p><button class="primary" @click="openCreate">{{ isSources ? '添加数据集' : '新建数据集' }}</button></section>
+        <section v-else-if="!error" class="empty full-empty"><div class="empty-icon">{{ isSources ? '▤' : '◫' }}</div><h2>{{ lineageOnly ? '暂无原始数据集' : isSources ? '添加第一份原始数据集' : '还没有生成数据集' }}</h2><p v-if="!lineageOnly">{{ isSources ? '导入 PDF、图片或已有数据文件。' : '创建数据集后，可导入已有训练样本。' }}</p><button v-if="can(isSources ? 'sources.import' : 'datasets.edit')" class="primary" @click="openCreate">{{ isSources ? '添加数据集' : '新建数据集' }}</button></section>
+
+        <base-panel v-if="lineageSource && canLineage" :model-value="true" @update:model-value="value => { if (!value) closeLineage() }"
+            title="生成情况" :theme="theme" width="720px" height="min(680px, 85dvh)" :teleport="true" :is-footer="false">
+            <template #content>
+                <section class="native-dialog-body lineage-panel" :class="{ dark: theme === 'dark' }">
+                    <h2>{{ lineageSource.name }}</h2>
+                    <p v-if="!lineageDetail && loading" class="lineage-muted" role="status">正在加载生成情况…</p>
+                    <p v-else-if="!lineageDetail" class="lineage-muted">暂无此数据集的生成记录。</p>
+                    <template v-else>
+                        <p class="lineage-muted">{{ progressLabel(lineageSource.id) }}</p>
+                        <section v-if="lineageDetail.datasets.length">
+                            <h3>生成数据集</h3>
+                            <ul>
+                                <li v-for="output in lineageDetail.datasets" :key="output.id">
+                                    <router-link v-if="can('datasets.view')" :to="{ path: '/m/training-datasets', query: { dataset: output.id } }">{{ output.name }}</router-link>
+                                    <strong v-else>{{ output.name }}</strong>
+                                    <span> · 来自本来源 {{ output.source_sample_count }} 条 / 共 {{ output.total_sample_count }} 条{{ output.archived ? '（已归档）' : '' }}</span>
+                                </li>
+                            </ul>
+                        </section>
+                        <section v-if="lineageDetail.tasks.length">
+                            <h3>生成任务</h3>
+                            <ul>
+                                <li v-for="task in lineageDetail.tasks" :key="task.task_id">
+                                    {{ task.task_id }} · {{ lineageTaskStatus(task.status) }}
+                                    <span v-if="lineageDetail.pending.includes(task.task_id)"> · 待收集</span>
+                                    <span v-if="lineageDetail.zero_samples.includes(task.task_id)"> · 无有效样本</span>
+                                    <span v-if="lineageDetail.old_content.includes(task.task_id)"> · 基于旧内容</span>
+                                    <span v-if="lineageDetail.unknown_source.includes(task.task_id)"> · 来源待确认</span>
+                                </li>
+                            </ul>
+                        </section>
+                        <section v-if="lineageDetail.releases.length">
+                            <h3>发布版本</h3>
+                            <ul><li v-for="release in lineageDetail.releases" :key="release.id">{{ release.id }} · 来自本来源 {{ release.source_sample_count }} 条</li></ul>
+                        </section>
+                    </template>
+                </section>
+            </template>
+        </base-panel>
 
         <base-panel v-if="showCreate || showImport" v-model="dialogVisible" :before-close="canCloseDialog" :busy="dialogBusy" :title="dialogTitle" :theme="theme" width="560px" :height="isSources ? '560px' : showCreate ? '440px' : '520px'" :teleport="true" :is-footer="false" :show-title-bar="!dialogBusy">
             <template #content>
@@ -149,21 +192,26 @@ import DatasetLifecycle from '@/components/manage/library/DatasetLifecycle.vue'
 import SourceDatasetImport from '@/components/manage/library/SourceDatasetImport.vue'
 import { sourceType, sourceCount, recordTime, formatTime, releaseLabel } from './catalog.js'
 export default {
+    inject: { teamWorkspace: { default: null } },
     name: 'DatasetLibrary',
     setup(){useUnsavedChanges(vm=>vm.dialogDirty || vm.metadataDirty,vm=>{vm.fileMetadata=null;vm.finishCloseDialog()})},
     components: { DatasetQuickPreview, DatasetFilters, BasePanel, NativeText, NativeSelect, SourceDatasetImport, DatasetLifecycle },
     props: { mode: { type: String, required: true } },
-    data: () => ({ quickPreview:null, sourceProgress:{}, sourceBusy:false, sampleDirty:false, syncPending:false, stopChanges:null, mediaVersion:0, reloadVersion:0, mediaLoading:false, selectedTrainingFile:null, trainingName:'', records: [], materials: [], selected: null, sourceRows: [], sourceIndex: 0, offset: 0, filters: defaultFilters(), savedFilters: {}, search: '', busy: false, loading: false, error: '', notice: '', dialogError: '', showCreate: false, showImport: false, mediaBindings: '{}', mediaRefs: [], mediaChoices: {}, draftForm: { name: '', modality: 'text', training_type: 'sft', description: '' }, loadVersion: 0, pendingReload: false, fileMetadata: null, metadataBaseline:'', materialDetails: null, memberRows: [], memberLoading: false, memberError: '', memberVersion: 0, listPositions: {}, listSearches: {}, importAfterLoad: false }),
+    data: () => ({ quickPreview:null, lineageSource:null, sourceProgress:{}, sourceBusy:false, sampleDirty:false, syncPending:false, stopChanges:null, mediaVersion:0, reloadVersion:0, mediaLoading:false, selectedTrainingFile:null, trainingName:'', records: [], materials: [], selected: null, sourceRows: [], sourceIndex: 0, offset: 0, filters: defaultFilters(), savedFilters: {}, search: '', busy: false, loading: false, error: '', notice: '', dialogError: '', showCreate: false, showImport: false, mediaBindings: '{}', mediaRefs: [], mediaChoices: {}, draftForm: { name: '', modality: 'text', training_type: 'sft', description: '' }, loadVersion: 0, pendingReload: false, fileMetadata: null, metadataBaseline:'', materialDetails: null, memberRows: [], memberLoading: false, memberError: '', memberVersion: 0, listPositions: {}, listSearches: {}, importAfterLoad: false }),
     computed: {
         isTeam(){return team.enabled},
+        canLineage(){return this.isTeam && this.can('lineage.view')},
+        lineageOnly(){return this.isSources && this.canLineage && !this.can('sources.view')},
+        lineageDetail(){return this.sourceProgress[this.lineageSource?.id]},
+        lineageQuery(){return this.isSources && typeof this.$route.query.lineage === 'string' ? this.$route.query.lineage : ''},
         dialogVisible: {get(){return this.showCreate || this.showImport},set(v){if(!v)this.finishCloseDialog()}},
         metadataDirty(){return !!this.fileMetadata && this.metadataBaseline!==JSON.stringify(this.fileMetadata)},
         dialogDirty(){if(!this.dialogVisible)return false;if(this.isSources)return !!(this.$refs.sourceImport?.name || this.$refs.sourceImport?.count);return this.showCreate?!!this.draftForm.name.trim() || !!this.draftForm.description.trim() || this.draftForm.modality!=='text' || this.draftForm.training_type!=='sft':!!this.selectedTrainingFile},
         dialogBusy(){return this.busy || this.sourceBusy},
         ...mapState(useTheme, ['theme']),
-        detailId() { return typeof this.$route.query.dataset === 'string' ? this.$route.query.dataset : '' },
+        detailId() { return !this.lineageOnly && typeof this.$route.query.dataset === 'string' ? this.$route.query.dataset : '' },
         isSources() { return this.mode === 'materials' },
-        filtered() { return filterCatalog(this.records, this.filters, this.mode) },
+        filtered() { return filterCatalog(this.records, this.lineageOnly ? { ...this.filters, sourceForm: '' } : this.filters, this.mode) },
         detailFields() { return this.selected?.fields || [...new Set(this.sourceRows.flatMap(row => row && typeof row === 'object' ? Object.keys(row) : []))] },
         sourceTaskIds() { return [...new Set([...Object.values(this.selected?.sample_sources || {}).flat().map(s => s.task_id), ...(this.selected?.collections || []).map(key => key.split(':')[0])].filter(Boolean))] },
         imageMaterials() { return this.materials.filter(m => m.kind === 'image') },
@@ -173,13 +221,33 @@ export default {
         sampleRows() { return (this.isSources ? this.sourceRows : this.selected.rows || []).map(row => row && typeof row === 'object' ? row : { value: row }) },
         dialogTitle() { return this.isSources ? '添加原始数据集' : this.showCreate ? '新建生成数据集' : '导入训练数据' }
     },
-    watch: { filters: {deep:true,handler(value){writeWorkspaceState('dataset-filters-'+this.mode,value)}}, detailId() { this.loadVersion++; this.selected = null; this.materialDetails = null; this.sourceRows = []; this.offset = this.detailId ? readWorkspaceState('dataset-page-'+this.detailId,0) : 0; this.showCreate = false; this.showImport = false; this.dialogError = ''; if (this.detailId) this.$nextTick(() => { if (this.$refs.libraryPane) this.$refs.libraryPane.scrollTop = 0 }); this.mediaVersion++;this.mediaLoading=false;if (this.busy) this.pendingReload = true; else this.reload() }, sourceIndex() { this.fileMetadata = null; this.materialDetails = null; this.loadMemberPreview() }, mode(value, previous) { this.savedFilters[previous] = {...this.filters}; this.filters = readWorkspaceState('dataset-filters-'+value, this.savedFilters[value] || defaultFilters()); this.listPositions[value]=readWorkspaceState('dataset-scroll-'+value,this.listPositions[value] || 0);this.listSearches[previous] = this.search; this.loadVersion++; this.selected = null; this.materialDetails = null; this.sourceRows = []; this.search = this.listSearches[value] || ''; this.error = ''; this.notice = ''; this.showCreate = false; this.showImport = false; if (this.busy) this.pendingReload = true; else this.reload() } },
-    deactivated(){this.rememberListPosition();this.quickPreview=null;this.showCreate=false;this.showImport=false;this.mediaVersion++;this.mediaLoading=false},
+    watch: { lineageQuery() { this.openLegacyLineage() }, filters: {deep:true,handler(value){writeWorkspaceState('dataset-filters-'+this.mode,value)}}, detailId() { this.loadVersion++; this.selected = null; this.materialDetails = null; this.sourceRows = []; this.offset = this.detailId ? readWorkspaceState('dataset-page-'+this.detailId,0) : 0; this.showCreate = false; this.showImport = false; this.dialogError = ''; if (this.detailId) this.$nextTick(() => { if (this.$refs.libraryPane) this.$refs.libraryPane.scrollTop = 0 }); this.mediaVersion++;this.mediaLoading=false;if (this.busy) this.pendingReload = true; else this.reload() }, sourceIndex() { this.fileMetadata = null; this.materialDetails = null; this.loadMemberPreview() }, mode(value, previous) { this.lineageSource = null; this.savedFilters[previous] = {...this.filters}; this.filters = readWorkspaceState('dataset-filters-'+value, this.savedFilters[value] || defaultFilters()); this.listPositions[value]=readWorkspaceState('dataset-scroll-'+value,this.listPositions[value] || 0);this.listSearches[previous] = this.search; this.loadVersion++; this.selected = null; this.materialDetails = null; this.sourceRows = []; this.search = this.listSearches[value] || ''; this.error = ''; this.notice = ''; this.showCreate = false; this.showImport = false; if (this.busy) this.pendingReload = true; else this.reload() } },
+    deactivated(){this.rememberListPosition();this.quickPreview=null;this.lineageSource=null;this.showCreate=false;this.showImport=false;this.mediaVersion++;this.mediaLoading=false},
     mounted() { this.filters=readWorkspaceState('dataset-filters-'+this.mode,defaultFilters());this.listPositions[this.mode]=readWorkspaceState('dataset-scroll-'+this.mode,0);if(this.detailId)this.offset=readWorkspaceState('dataset-page-'+this.detailId,0);this.stopChanges=subscribeChanges(change=>{if(change.topic==='datasets'){if(this.dialogVisible || this.busy || this.sampleDirty || this.metadataDirty)this.syncPending=true;else if(this.$route.path===(this.isSources?'/m/materials':'/m/training-datasets'))this.reload()}}); this.reload() },
     beforeUnmount(){this.rememberListPosition();this.stopChanges?.()},
     activated() { if (!this.loading && !this.busy) this.reload() },
     methods: {
-        teamOpen(tab,source){window.dispatchEvent(new CustomEvent('dataflow-team-open',{detail:{tab,source}}))},
+        can(permission){return !this.isTeam || this.teamWorkspace?.project.value?.permissions?.includes(permission)},
+        teamOpen(tab,source){return this.$router.push({ name: tab, query: { source } })},
+        openLineage(source) {
+            if (this.canLineage) this.lineageSource = { id: source.id, name: source.name }
+        },
+        openLegacyLineage() {
+            if (!this.lineageQuery || this.lineageSource?.id === this.lineageQuery) return
+            const source = this.sourceProgress[this.lineageQuery]
+            if (source) this.openLineage(source)
+        },
+        closeLineage() {
+            this.lineageSource = null
+            if (this.lineageQuery) {
+                const query = { ...this.$route.query }
+                delete query.lineage
+                this.$router.replace({ path: this.$route.path, query })
+            }
+        },
+        lineageTaskStatus(status) {
+            return { queued: '排队中', pending: '待运行', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消' }[status] || status
+        },
         progressLabel(id){const s=this.sourceProgress[id];if(!s)return '来源待确认';const labels=[];if(s.datasets.length)labels.push(`已生成 ${s.datasets.length} 个数据集`);if(s.active.length)labels.push(`生成中 ${s.active.length}`);if(s.pending.length)labels.push(`待收集 ${s.pending.length}`);if(s.releases.length)labels.push(`已发布 ${s.releases.length}`);if(s.zero_samples.length)labels.push('无有效样本');if(s.old_content.length)labels.push('旧内容结果');return labels.join(' · ')||'未生成'},
         async selectSource(index){if(index===this.sourceIndex)return;if(this.metadataDirty && !await confirmDiscard(this))return;this.sourceIndex=index},
         sampleEditingChanged(dirty){this.sampleDirty=dirty;if(!dirty && this.syncPending && !this.busy && !this.dialogVisible){this.syncPending=false;this.reload()}},
@@ -213,7 +281,26 @@ export default {
         materialUrl(id) { return `/api/v1/library/materials/${id}/file` },
         async request(method, path, data) { const r = await axios({ method, url: `/api/v1${path}`, data }); if (!r.data.success) throw new Error(r.data.message); return r.data.data },
         async action(fn, {keepNotice=false}={}) { if (this.busy) return; this.busy = true; this.error = ''; if(!keepNotice)this.notice = ''; try { await fn() } catch (e) { if (this.showCreate || this.showImport) this.dialogError = e.response?.data?.message || e.message; else this.error = e.response?.data?.message || e.message } finally { this.busy = false; if (this.pendingReload || (this.syncPending && !this.dialogVisible && !this.sampleDirty)) { this.pendingReload = false;this.syncPending=false; this.reload() } } },
-        async loadLists() { const mode = this.mode; const records = await this.request('get', this.isSources ? '/datasets/?visible_only=true' : '/library/drafts?visible_only=true'); if (mode === this.mode) this.records = records; if(team.enabled && this.isSources){let offset=0;const items=[];while(true){const r=await axios.get(`/api/v1/team-data/sources?offset=${offset}&limit=200`);items.push(...r.data.items);offset+=200;if(offset>=r.data.total)break}this.sourceProgress=Object.fromEntries(items.map(s=>[s.id,s]))} },
+        async loadLists() {
+            const mode = this.mode
+            if (!this.lineageOnly) {
+                const records = await this.request('get', this.isSources ? '/datasets/?visible_only=true' : '/library/drafts?visible_only=true')
+                if (mode === this.mode) this.records = records
+            }
+            if (!this.isSources || !this.canLineage || this.mode !== mode) return
+            let offset = 0
+            const items = []
+            while (true) {
+                const { data } = await axios.get('/api/v1/team-data/sources', { params: { offset, limit: 200 } })
+                items.push(...data.items)
+                offset += data.items.length
+                if (!data.items.length || offset >= data.total) break
+            }
+            if (mode !== this.mode) return
+            this.sourceProgress = Object.fromEntries(items.map(source => [source.id, source]))
+            if (this.lineageOnly) this.records = items
+            this.openLegacyLineage()
+        },
         async reload() { if((this.sampleDirty || this.metadataDirty) && !await confirmDiscard(this))return; if(this.busy){this.pendingReload=true;return}const reloadVersion=++this.reloadVersion;this.loading = true; await this.action(async () => { await this.loadLists(); const id = this.detailId; if (id) await this.loadSelected(id); else this.selected = null }, {keepNotice:true}); if(reloadVersion===this.reloadVersion)this.loading = false; if (this.importAfterLoad && this.selected) { this.importAfterLoad = false; this.openImport() } if (!this.detailId) this.$nextTick(() => { if (this.$refs.libraryPane) this.$refs.libraryPane.scrollTop = this.listPositions[this.mode] || 0 }) },
         async loadSelected(id) {
             const version = ++this.loadVersion
@@ -301,6 +388,14 @@ export default {
 }
 </script>
 <style scoped>
+.lineage-search { padding: 18px 20px 0; }
+.lineage-search input { display: block; max-width: 100%; }
+.lineage-panel h2, .lineage-panel h3 { margin: 0 0 10px; }
+.lineage-panel section { margin-top: 20px; }
+.lineage-panel ul { padding-inline-start: 20px; line-height: 1.7; }
+.lineage-panel li { overflow-wrap: anywhere; }
+.lineage-panel a { color: var(--team-accent, #5163d1); }
+.lineage-muted { opacity: 0.76; }
 .native-dialog-body{padding:20px;box-sizing:border-box;height:100%;overflow:auto;color:#25334c}.native-dialog-body.dark{color:#dfe5ef}.native-field{margin-bottom:18px;line-height:2}.hidden-file{display:none}
 .library { container: library / inline-size; flex: 1; min-width: 0; height: 100%; overflow: auto; box-sizing: border-box; padding: 28px; color: #25334c; background: #f7f8fb; font-size: 14px; }
 header, .detail-heading, .toolbar, .dialog-heading, .actions, .preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; } header { margin-bottom: 24px; flex-wrap: wrap; } header > div:first-child { min-width: 0; } .toolbar { flex-shrink: 0; flex-wrap: wrap; } h1 { margin: 0 0 8px; font-size: 26px; } h2 { margin: 0 0 8px; font-size: 18px; } p { margin: 0; line-height: 1.7; } header p, .detail-heading p { color: #78849a; font-size: 13px; } .count { font-size: 14px; background: #e9edf6; padding: 3px 9px; border-radius: 20px; vertical-align: middle; font-weight: normal; }

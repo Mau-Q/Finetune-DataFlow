@@ -61,6 +61,34 @@ def test_constructor_uses_the_requested_registry_path(pipeline_registry):
     assert registry_path.is_file()
 
 
+def test_research_v3_template_loads_without_local_resources_and_preserves_edits(pipeline_registry):
+    registry, _ = pipeline_registry
+    existing = registry._read()
+    registry.install_research_v3_template()
+    template_id = "research-paper-v3-template-v1"
+    template = registry.get_pipeline(template_id)
+
+    assert template["name"] == "科研论文V3"
+    assert template in registry.list_templates()
+    config = template["config"]
+    assert config["input_dataset"]["id"] == config["file_path"] == ""
+    operators = config["operators"]
+    assert len(operators) == 12
+    assert [operators[i]["name"] for i in (0, 3, 9, 11)] == [
+        "PaperCatalogFilter", "FormatStrPromptedGenerator", "FormatStrPromptedGenerator", "PandasOperator",
+    ]
+    for index in (3, 9):
+        init = {param["name"]: param["value"] for param in operators[index]["params"]["init"]}
+        assert init["llm_serving"] is init["prompt_template"] is init["json_schema"] is None
+
+    data = registry._read()
+    assert {key: value for key, value in data["pipelines"].items() if key != template_id} == existing["pipelines"]
+    data["pipelines"][template_id]["name"] = "自己的 V3"
+    registry._write(data)
+    registry.install_research_v3_template()
+    assert registry._read() == data
+
+
 def test_create_and_get_pipeline_return_current_mapping_contract(pipeline_registry, pipeline_payload):
     registry, _ = pipeline_registry
 

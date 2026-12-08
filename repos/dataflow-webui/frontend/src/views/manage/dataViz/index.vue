@@ -159,6 +159,7 @@
 
 <script>
 import axios from 'axios'
+import { operationErrorMessage } from '@/components/manage/team/permissions'
 import { markRaw } from 'vue'
 import NativeSelect from '@/components/manage/forms/NativeSelect.vue'
 import { mapState } from 'pinia'
@@ -248,10 +249,13 @@ export default {
         async loadDatasets() {
             this.error=''
             try {
-                const [sources, drafts]=await Promise.all([this.$api.datasets.list_datasets(),axios.get('/api/v1/library/drafts?visible_only=true')])
-                if(sources.code!==200 || !drafts.data.success)throw new Error(sources.message || drafts.data.message || '列表加载失败')
-                this.datasets=[...(sources.data || []).filter(d=>d.is_visible!==false),...drafts.data.data.map(d=>({...d,id:`draft:${d.id}`,generated:true,num_samples:d.row_count}))]
-            }catch(error){this.error=error.response?.data?.message || error.message || '数据集加载失败'}
+                const { data } = await axios.get('/api/v1/visualization/datasets')
+                if (!data.success) throw new Error(data.message || '列表加载失败')
+                const { sources, drafts } = data.data
+                this.datasets = [...sources, ...drafts.map(d => ({ ...d, id: `draft:${d.id}`, generated: true, num_samples: d.row_count }))]
+            } catch (error) {
+                this.error = operationErrorMessage(error, '数据集加载失败')
+            }
         },
         handleDatasetChange() {
             const key=this.selectedDataset?.key || ''
@@ -281,23 +285,19 @@ export default {
             const version=++this.previewVersion
             this.loading=true;this.error='';this.previewData=[]
             try {
-                let rows
-                if(key.startsWith('draft:')){
-                    const response=await axios.get(`/api/v1/library/drafts/${encodeURIComponent(key.slice(6))}?offset=0&limit=${Math.min(100,Math.max(1,this.rowCount))}`)
-                    if(!response.data.success)throw new Error(response.data.message)
-                    rows=response.data.data.rows
-                }else{
-                    const response=await this.$api.datasets.get_dataset_preview(key,this.rowCount)
-                    if(response.code!==200)throw new Error(response.message)
-                    rows=response.data
-                }
+                const draft = key.startsWith('draft:')
+                const id = encodeURIComponent(draft ? key.slice(6) : key)
+                const { data } = await axios.get(`/api/v1/visualization/${draft ? 'drafts' : 'sources'}/${id}/preview`,
+                    { params: { limit: this.rowCount } })
+                if (!data.success) throw new Error(data.message)
+                const rows = data.data
                 if(version!==this.previewVersion)return
                 this.previewData=Array.isArray(rows)?rows:[]
                 this.columns=Object.keys(this.previewData[0] || {})
                 this.selectedColumn=this.columns[0] || ''
                 this.calculateNullCounts();this.handleViewTypeChange()
                 if(!this.previewData.length)this.error='当前数据集没有可预览的样本。'
-            }catch(error){if(version===this.previewVersion)this.error=error.response?.data?.message || error.message || '预览加载失败，请重试'}
+            }catch(error){if(version===this.previewVersion)this.error=operationErrorMessage(error, '预览加载失败，请重试')}
             finally{if(version===this.previewVersion)this.loading=false}
         },
         calculateNullCounts() {
