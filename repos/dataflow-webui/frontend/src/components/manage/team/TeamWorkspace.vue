@@ -276,9 +276,11 @@
                         </div>
                         <div class="columns">
                             <section class="card">
-                                <h3>来源与上下文</h3>
+                                <h3>模型输入</h3>
                                 <template v-if="paperSource">
-                                    <h4 class="paper-title">{{ paperSource.title }}</h4>
+                                    <h4 class="model-field-label">论文标题</h4>
+                                    <p class="paper-title">{{ paperSource.title }}</p>
+                                    <h4 class="model-field-label evidence-label">论文证据</h4>
                                     <details v-for="(evidence, n) in paperSource.evidence" :key="item.id + ':' + n"
                                         class="paper-evidence" :open="n === 0">
                                         <summary>
@@ -288,6 +290,10 @@
                                         </summary>
                                         <ReviewMath :text="evidence.text" />
                                     </details>
+                                </template>
+                                <template v-else-if="item.row.input !== undefined">
+                                    <ReviewMath v-if="typeof item.row.input === 'string'" :text="item.row.input" />
+                                    <p v-else class="preserve">{{ JSON.stringify(item.row.input, null, 2) }}</p>
                                 </template>
                                 <p v-if="item.source_missing && !paperSource" class="warn feedback">
                                     来源缺失或待确认，可记录无法判断及原因。
@@ -326,16 +332,11 @@
                                         <p v-else class="preserve">{{ m.content }}</p>
                                     </article></template
                                 >
-                                <div v-else v-for="(v, k) in item.row" :key="k" class="field">
-                                    <details v-if="k === 'input' && paperSource && item.row.instruction" :key="item.id">
-                                        <summary>完整模型输入</summary>
-                                        <ReviewMath :text="v" />
-                                    </details>
-                                    <template v-else>
-                                        <small>{{ fieldLabel(k) }}</small>
-                                        <ReviewMath v-if="typeof v === 'string'" :text="v" />
-                                        <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
-                                    </template>
+                                <div v-else v-for="[k, v] in generatedFields" :key="k" class="field">
+                                    <strong v-if="k === 'instruction' || k === 'output'" class="generated-field-label">{{ k }}</strong>
+                                    <small v-else>{{ fieldLabel(k) }}</small>
+                                    <ReviewMath v-if="typeof v === 'string'" :text="v" />
+                                    <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
                                 </div>
                             </section>
                         </div>
@@ -642,6 +643,7 @@ const choices = computed(() => [
             batch.value.status === 'in_progress'
     )
 const paperSource = computed(() => paperReviewSource(item.value?.row?.input))
+const generatedFields = computed(() => Object.entries(item.value?.row ?? {}).filter(([key]) => key !== 'input'))
 const previewFiles = computed(() => previewReviewFiles(item.value?.context, paperSource.value))
 function reviewFileUrl(file) {
     return `/api/v1/team-data/reviews/${batch.value.id}/items/${item.value.id}/context/${file.id}`
@@ -683,9 +685,6 @@ const formState = () =>
     result = (x) => ({ pass: '通过', needs_changes: '需修改', reject: '拒绝' })[x] || x,
     fieldLabel = (k) =>
         ({
-            instruction: '指令',
-            input: '输入',
-            output: '回答',
             prompt: '问题',
             chosen: '优选回答',
             rejected: '较差回答'
@@ -1243,7 +1242,17 @@ textarea {
     max-height: 650px;
     overflow: auto;
 }
+.model-field-label {
+    margin: 0;
+    color: var(--team-muted);
+    font-size: 13px;
+    font-weight: 500;
+}
+.model-field-label.evidence-label {
+    margin-top: 18px;
+}
 .paper-title {
+    margin: 6px 0 0;
     font-size: 16px;
     line-height: 1.45;
     overflow-wrap: anywhere;
@@ -1265,6 +1274,10 @@ textarea {
 }
 .field {
     margin-bottom: 20px;
+}
+.generated-field-label {
+    font-size: 13px;
+    font-weight: 700;
 }
 .preserve {
     white-space: pre-wrap;
