@@ -238,3 +238,28 @@ def test_legacy_claim_batch_progress_is_visible_to_manager(setup):
         'progress': [{'reviewer': 'r1', 'name': 'r1', 'assigned': 1, 'submitted': 0}],
     }
     assert 'assignment' not in service.detail(batch['id'], 'r1', ['review'])
+
+
+@pytest.mark.parametrize(('conclusion','tags','comment','valid'),[
+    ('pass', [], '', True),
+    ('needs_changes', ['缺少依据'], '', True),
+    ('reject', ['事实错误'], '', True),
+    ('reject', [], '', False),
+    ('needs_changes', ['其他'], '', False),
+    ('needs_changes', ['其他'], '依据不完整', True),
+])
+def test_quick_review_uses_conclusion_and_reason_tags(setup, conclusion, tags, comment, valid):
+    _, service, body, _ = setup
+    batch = service.create(dict(body, count=1, request_id='quick', scoring_mode='quick'), 'dev')
+    assert batch['template']['dimensions'] == []
+    [item_id] = service.claim_many(batch['id'], 1, 'r1', ['review'])['claimed']
+    [item] = service.detail(batch['id'], 'r1', ['review'])['items']
+    payload = dict(version=item['version'], request_id='quick-decision',
+                   conclusion=conclusion, tags=tags, comment=comment)
+    if not valid:
+        with pytest.raises(LibraryError):
+            service.action(batch['id'], item_id, 'submit', payload, 'r1', ['review'])
+        return
+    submitted = service.action(batch['id'], item_id, 'submit', payload, 'r1', ['review'])
+    assert submitted['decision']['scores'] == {}
+    assert service.detail(batch['id'], 'dev', ['develop'])['summary']['submitted'] == 1

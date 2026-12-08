@@ -18,8 +18,8 @@
                 {{ titles[t] }}
             </button>
         </nav>
-        <p v-if="error" role="alert" class="team-error feedback">{{ error }}</p>
-        <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
+        <p v-if="error && (tab !== 'reviews' || !batch)" role="alert" class="team-error feedback">{{ error }}</p>
+        <p v-if="notice && (tab !== 'reviews' || !batch)" role="status" class="feedback">{{ notice }}</p>
         <template v-if="tab === 'sources'">
             <div class="tools">
                 <label
@@ -140,7 +140,13 @@
                     ><label>随机种子<input v-model="reviewForm.seed" /></label
                     ><label>批次名称<input v-model="reviewForm.name" placeholder="可选" /></label
                     ><p class="wide">创建后可在批次内分配样本。</p>
-                    <details class="wide">
+                    <label>评测方式
+                        <select v-model="reviewForm.scoring_mode">
+                            <option value="quick">精简评测</option>
+                            <option value="detailed">详细评分</option>
+                        </select>
+                    </label>
+                    <details v-if="reviewForm.scoring_mode === 'detailed'" class="wide">
                         <summary>评分模板</summary>
                         <textarea v-model="templateJson" rows="7" />
                     </details>
@@ -149,8 +155,6 @@
                     </div>
                 </form>
             </details>
-            <p v-if="!batch && error" role="alert" class="team-error feedback">{{ error }}</p>
-            <p v-if="!batch && notice" role="status" class="feedback">{{ notice }}</p>
             <div v-if="!batch" class="table-wrap">
                 <table>
                     <thead>
@@ -281,10 +285,10 @@
                     <button :disabled="busy" @click="claimMany">批量领取待领取样本</button>
                     <small>按列表顺序领取，已领取的样本不会重复分配。</small>
                 </div>
-                <p v-if="error" role="alert" class="team-error feedback">{{ error }}</p>
-                <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
+                <p v-if="!item && error" role="alert" class="team-error feedback">{{ error }}</p>
+                <p v-if="!item && notice" role="status" class="feedback">{{ notice }}</p>
                 <p class="feedback" v-if="batch.summary.submitted">问题标签统计：{{ Object.entries(batch.summary.tags || {}).filter(([, count]) => count).map(([tag, count]) => `${tag} ${count} 条`).join(' · ') || '暂无' }}</p>
-                <div v-if="item" class="workbench">
+                <div v-if="item" ref="reviewWorkbench" class="workbench">
                     <aside>
                         <button
                             v-for="(i, n) in batch.items"
@@ -342,7 +346,7 @@
                                 <div class="wide"><button type="submit" :disabled="busy || !reassignTo || !reassignReason">确认改派</button></div>
                             </form>
                         </details>
-                        <div class="columns">
+                        <div :key="item.id" class="columns">
                             <section class="card">
                                 <h3>{{ dpoContent ? "Prompt" : "Input" }}</h3>
                                 <template v-if="dpoContent?.question">
@@ -401,58 +405,68 @@
                                 </div>
                             </section>
                         </div>
-                        <form class="card" @submit.prevent="submit">
+                        <form class="card review-bar" aria-label="人工评测" @submit.prevent="submit">
                             <p v-if="error" role="alert" class="team-error feedback">{{ error }}</p>
                             <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
-                            <fieldset :disabled="!owned || busy">
-                                <legend>人工评测</legend>
-                                <div
-                                    v-for="d in batch.template.dimensions"
-                                    :key="d.id"
-                                    class="score"
-                                >
-                                    <label
-                                        >{{ d.name }}<small>{{ d.description }}</small></label
-                                    ><select v-model="scores[d.id]" :aria-label="d.name">
-                                        <option value="">请选择</option>
-                                        <option v-for="n in 5" :key="n" :value="n">
-                                            {{ n }} 分
-                                        </option>
-                                        <option value="unknown">无法判断</option></select
-                                    ><input
-                                        v-if="scores[d.id] === 'unknown'"
-                                        v-model="unknown[d.id]"
-                                        placeholder="无法判断的原因"
-                                    />
+                            <div class="review-controls">
+                                <fieldset v-if="owned" class="review-actions" :disabled="busy">
+                                    <div class="conclusions" role="group" aria-label="最终结论">
+                                        <button v-for="(label, value) in reviewConclusions" :key="value" type="button"
+                                            :aria-pressed="conclusion === value" @click="conclusion = value">{{ label }}</button>
+                                    </div>
+                                    <button type="button" @click="save(true)">跳过</button>
+                                    <button class="primary" :disabled="!canSubmitReview">提交并下一条</button>
+                                </fieldset>
+                                <div class="sample-navigation" role="group" aria-label="切换样本">
+                                    <button type="button" :disabled="busy || index === 0" @click="selectItem(index - 1)">上一条</button>
+                                    <button type="button" :disabled="busy || index + 1 >= batch.items.length" @click="selectItem(index + 1)">下一条</button>
                                 </div>
-                                <div class="grid">
-                                    <label
-                                        >最终结论<select v-model="conclusion" required>
+                            </div>
+                            <fieldset v-if="owned" class="review-fields" :disabled="busy">
+                                <details v-if="!quickReview" :key="'scores-' + item.id" open>
+                                    <summary>详细评分</summary>
+                                    <div
+                                        v-for="d in batch.template.dimensions"
+                                        :key="d.id"
+                                        class="score"
+                                    >
+                                        <label
+                                            >{{ d.name }}<small>{{ d.description }}</small></label
+                                        ><select v-model="scores[d.id]" :aria-label="d.name">
                                             <option value="">请选择</option>
-                                            <option value="pass">通过</option>
-                                            <option value="needs_changes">需修改</option>
-                                            <option value="reject">拒绝</option>
-                                        </select></label
-                                    ><div class="tag-options"><span>问题标签（可多选，可不选）</span>
-                                        <div><label v-for="t in batch.template.tags" :key="t" class="tag-option" :class="{ 'tag-selected': tags.includes(t) }"><input type="checkbox" v-model="tags" :value="t" />{{ t }}</label></div>
-                                    </div><label class="wide"
-                                        >评语<textarea v-model="comment" rows="3" />
-                                    </label>
-                                </div>
-                                <details v-if="can('datasets.edit')">
-                                    <summary>修改并通过</summary>
-                                    <label>修订内容<textarea v-model="revised" rows="8" /></label
-                                    ><label>修改原因<input v-model="reason" /></label
-                                    ><button type="button" @click="revise">保存修订并通过</button>
-                                    <p>原发布版本始终保留；草稿并发修改时整笔失败。</p>
+                                            <option v-for="n in 5" :key="n" :value="n">
+                                                {{ n }} 分
+                                            </option>
+                                            <option value="unknown">无法判断</option></select
+                                        ><input
+                                            v-if="scores[d.id] === 'unknown'"
+                                            v-model="unknown[d.id]"
+                                            placeholder="无法判断的原因"
+                                        />
+                                    </div>
                                 </details>
-                                <div class="tools">
-                                    <button type="button" @click="save(false)">保存进度</button
-                                    ><button type="button" @click="save(true)">
-                                        跳过，稍后继续</button
-                                    ><button class="primary">提交评测</button
-                                    ><small v-if="dirty">内容已更改，请保存进度或提交评测</small>
+                                <div v-if="showReviewTags" class="tag-options">
+                                    <span>{{ quickReview && needsReviewReason ? '问题标签（至少选一项）' : '问题标签（可选）' }}</span>
+                                    <div>
+                                        <label v-for="t in batch.template.tags" :key="t" class="tag-option" :class="{ 'tag-selected': tags.includes(t) }">
+                                            <input type="checkbox" v-model="tags" :value="t" />{{ t }}
+                                        </label>
+                                    </div>
                                 </div>
+                                <label v-if="requiresReviewComment" class="review-comment">说明
+                                    <textarea v-model="comment" rows="2" />
+                                </label>
+                                <details :key="'options-' + item.id">
+                                    <summary>更多操作</summary>
+                                    <label v-if="!requiresReviewComment">评语（可选）<textarea v-model="comment" rows="2" /></label>
+                                    <button type="button" @click="save(false)">保存草稿</button>
+                                    <details v-if="can('datasets.edit')">
+                                        <summary>修改并通过</summary>
+                                        <label>修订内容<textarea v-model="revised" rows="8" /></label>
+                                        <label>修改原因<input v-model="reason" /></label>
+                                        <button type="button" @click="revise">保存修订并通过</button>
+                                    </details>
+                                </details>
                             </fieldset>
                             <p v-if="item.decision" class="feedback">
                                 {{ result(item.decision.conclusion) }} ·
@@ -464,16 +478,6 @@
                                 <pre>{{ item.history }}</pre>
                             </details>
                         </form>
-                        <div class="pager">
-                            <button :disabled="index === 0" @click="selectItem(index - 1)">
-                                上一条</button
-                            ><button
-                                :disabled="index + 1 >= batch.items.length"
-                                @click="selectItem(index + 1)"
-                            >
-                                下一条
-                            </button>
-                        </div>
                     </div>
                 </div></template
             >
@@ -594,7 +598,7 @@
 </template>
 <script setup>
 import {readWorkspaceState,writeWorkspaceState} from '@/hooks/dataflow/workspaceState'
-import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from './client'
 import ReviewMath from './ReviewMath.vue'
@@ -694,6 +698,15 @@ const reviewListLoading = ref(false)
 const reviewListLoaded = ref(false)
 const reviewListError = ref('')
 const reviewCreatePanel = ref(null)
+const reviewWorkbench = ref(null)
+const reviewConclusions = { pass: '通过', needs_changes: '需修改', reject: '拒绝' }
+const quickReview = computed(() => batch.value?.scoring_mode === 'quick')
+const needsReviewReason = computed(() => conclusion.value !== '' && conclusion.value !== 'pass')
+const showReviewTags = computed(() => !quickReview.value || needsReviewReason.value || tags.value.length > 0)
+const requiresReviewComment = computed(() => tags.value.includes('其他') || (!quickReview.value && needsReviewReason.value))
+const canSubmitReview = computed(() => Boolean(conclusion.value) &&
+    (!quickReview.value || !needsReviewReason.value || tags.value.length > 0) &&
+    (!requiresReviewComment.value || Boolean(comment.value.trim())))
 const reviewChoicesLoading = ref(false)
 const reviewChoicesReady = ref(false)
 const reviewChoicesError = ref('')
@@ -711,7 +724,7 @@ const templateJson = ref(
             2
         )
     ),
-    reviewForm = ref({ source: '', count: null, seed: '0', name: '' }),
+    reviewForm = ref({ source: '', count: null, seed: '0', name: '', scoring_mode: 'quick' }),
     exportForm = ref({ source: '', batch: '', format: 'package', data_format: 'jsonl' }),
     mapping = ref('{}'),
     referencesOnly = ref(false),
@@ -959,7 +972,7 @@ async function createReview() {
             ...reviewForm.value,
             kind: choices.value.find((d) => d.id === reviewForm.value.source)?.kind || 'draft',
             count: reviewForm.value.count || undefined,
-            template: JSON.parse(templateJson.value),
+            template: reviewForm.value.scoring_mode === 'detailed' ? JSON.parse(templateJson.value) : undefined,
             assignment_mode: 'assigned',
             request_id: uuid()
         })
@@ -981,6 +994,10 @@ async function openRaw(id, position = 0) {
 }
 async function openBatch(id) {
     await action(() => openRaw(id))
+    if (!canManageReviews.value && batch.value?.id === id) {
+        await nextTick()
+        reviewWorkbench.value?.scrollIntoView({ block: 'start' })
+    }
 }
 function loadItem() {
     reassignTo.value = ''
@@ -1055,16 +1072,30 @@ async function claimMany() {
         notice.value = result.count ? `已领取 ${result.count} 条样本。` : '没有待领取的样本。'
     })
 }
+function advanceToPending() {
+    const items = batch.value.items
+    const current = index.value
+    const eligible = (sample, n) => n !== current && sample.owner === props.user.id &&
+        sample.status === 'claimed' && !sample.skipped
+    let next = items.findIndex((sample, n) => n > current && eligible(sample, n))
+    if (next < 0) next = items.findIndex(eligible)
+    if (next < 0) return false
+    index.value = next
+    loadItem()
+    return true
+}
 async function save(skipped) {
     await action(async () => {
         await itemRaw('save', { draft: decision(), skipped })
-        notice.value = skipped ? '已标记稍后处理，不计入完成。' : '进度已保存。'
+        if (skipped) advanceToPending()
+        notice.value = skipped ? '已标记稍后处理。' : '草稿已保存。'
     })
 }
 async function submit() {
+    if (!owned.value || !canSubmitReview.value) return
     await action(async () => {
         await itemRaw('submit', decision())
-        notice.value = '评测已提交。'
+        notice.value = advanceToPending() ? '评测已提交。' : '评测已提交，当前没有其他待评测样本。'
     })
 }
 async function revise() {
@@ -1356,13 +1387,6 @@ textarea {
     text-align: center;
     color: var(--team-muted);
 }
-.pager {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 20px;
-    margin-top: 20px;
-}
 .metrics {
     display: flex;
     gap: 40px;
@@ -1409,8 +1433,54 @@ textarea {
 }
 .columns > .card {
     min-width: 0;
-    max-height: 650px;
+    max-height: min(650px, 56dvh);
     overflow: auto;
+}
+.review-bar {
+    position: sticky;
+    bottom: 8px;
+    z-index: 2;
+    max-height: 48dvh;
+    overflow: auto;
+    padding: 12px 16px;
+    margin: 0;
+    box-shadow: 0 4px 16px #14234314;
+}
+.review-bar .feedback {
+    margin: 0 0 8px;
+    padding: 5px 8px;
+}
+.review-controls,
+.review-actions,
+.conclusions,
+.sample-navigation {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.review-controls {
+    justify-content: space-between;
+}
+.review-actions,
+.review-fields {
+    margin: 0;
+    padding: 0;
+}
+.conclusions button[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--team-accent) 12%, var(--team-panel));
+    color: var(--team-accent);
+    border-color: var(--team-accent);
+}
+.review-fields > details,
+.review-fields > .tag-options {
+    margin-top: 8px;
+}
+.review-fields > details:first-child .score {
+    margin: 6px 0;
+}
+.review-fields .review-comment {
+    margin: 8px 0 0;
 }
 .model-field-label {
     margin: 0;
@@ -1456,11 +1526,6 @@ textarea {
 fieldset {
     border: 0;
     min-width: 0;
-}
-legend {
-    font-size: 17px;
-    font-weight: 500;
-    margin-bottom: 18px;
 }
 .score {
     display: flex;

@@ -66,15 +66,25 @@ class DataReviews:
                     raise LibraryError('请选择允许评测人员')
                 if assignment_mode=='assigned':
                     reviewers=[]
-                template=copy.deepcopy(body.get('template') or DEFAULT_TEMPLATE)
-                dims=template.get('dimensions',[])
-                if not dims or any(not isinstance(d.get('id'),str) or not isinstance(d.get('name'),str) for d in dims) or len({d['id'] for d in dims})!=len(dims):raise LibraryError('评分模板无效')
-                if not isinstance(template.get('tags'),list):raise LibraryError('问题标签模板无效')
+                scoring_mode=body.get('scoring_mode','detailed')
+                if scoring_mode=='quick':
+                    template={'dimensions':[], 'tags':list(DEFAULT_TEMPLATE['tags'])}
+                    if rec.get('training_type')=='dpo':
+                        template['tags'].insert(-1,'偏好顺序有误')
+                elif scoring_mode=='detailed':
+                    template=copy.deepcopy(body.get('template') or DEFAULT_TEMPLATE)
+                    dims=template.get('dimensions',[])
+                    if not dims or any(not isinstance(d.get('id'),str) or not isinstance(d.get('name'),str) for d in dims) or len({d['id'] for d in dims})!=len(dims):raise LibraryError('评分模板无效')
+                    if not isinstance(template.get('tags'),list):raise LibraryError('问题标签模板无效')
+                else:
+                    raise LibraryError('评测方式无效')
                 positions=list(range(len(rows))) if count==len(rows) else sorted(random.Random(seed).sample(range(len(rows)),count))
                 bid='review_'+uuid.uuid4().hex
                 batch={'id':bid,'source':rec['id'],'draft_id':rec.get('draft_id',rec['id']),'kind':kind,'name':body.get('name') or rec['name']+' · 人工评测','total_available':len(rows),'count':count,'seed':seed,'sampled':count<len(rows),'template':template,'reviewers':list(dict.fromkeys(reviewers)),'created_by':actor,'created_at':_now(),'status':'in_progress','version':1,'media_bindings':rec.get('media_bindings',{}),'modality':rec['modality'],'training_type':rec.get('training_type','sft')}
                 if assignment_mode=='assigned':
                     batch['assignment_mode']='assigned'
+                if scoring_mode=='quick':
+                    batch['scoring_mode']='quick'
                 c.execute('INSERT INTO review_batches VALUES(?,?,?)',(bid,actor+':'+key,self.db.encode(batch)))
                 task_cache={}
                 for position in positions:
@@ -200,7 +210,9 @@ class DataReviews:
         scores=body.get('scores',{});conclusion=body.get('conclusion');comment=body.get('comment','');tags=body.get('tags',[])
         if conclusion not in {'pass','needs_changes','reject'}:raise LibraryError('请选择明确的最终结论')
         if not isinstance(comment,str) or not isinstance(tags,list) or set(tags)-set(batch['template']['tags']):raise LibraryError('评语或标签无效')
-        if (conclusion!='pass' or '其他' in tags) and not comment.strip():raise LibraryError('此结论或标签需要评语')
+        quick=batch.get('scoring_mode')=='quick'
+        if quick and conclusion!='pass' and not tags:raise LibraryError('请选择至少一个问题标签')
+        if ('其他' in tags or (not quick and conclusion!='pass')) and not comment.strip():raise LibraryError('此结论或标签需要评语')
         if set(scores)-{d['id'] for d in batch['template']['dimensions']}:raise LibraryError('评分维度不属于模板')
         for dim in batch['template']['dimensions']:
             value=scores.get(dim['id'])
