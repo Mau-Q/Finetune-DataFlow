@@ -3,7 +3,7 @@
         <header>
             <div>
                 <small>{{ project?.name || '系统管理' }}</small>
-                <h1>{{ titles[tab] }}</h1>
+                <h1>{{ tab === 'reviews' && !canDevelop && !canAssign ? '我的评测任务' : titles[tab] }}</h1>
                 <p>{{ subtitles[tab] }}</p>
             </div>
             <button :disabled="busy || (tab === 'reviews' && reviewListLoading)" @click="refreshWorkspace">刷新</button>
@@ -118,7 +118,7 @@
         <template v-if="tab === 'reviews'">
             <details v-if="canDevelop" ref="reviewCreatePanel" class="card" :open="!!selection?.source" @toggle="loadReviewChoicesOnOpen">
                 <summary>发起人工评测</summary>
-                <p v-if="reviewChoicesLoading" role="status">正在加载数据集与评测人员…</p>
+                <p v-if="reviewChoicesLoading" role="status">正在加载数据集与版本…</p>
                 <p v-if="reviewChoicesError" role="alert" class="team-error">
                     {{ reviewChoicesError }}
                     <button type="button" @click="loadReviewChoices">重试</button>
@@ -139,9 +139,7 @@
                             placeholder="留空为全量" /></label
                     ><label>随机种子<input v-model="reviewForm.seed" /></label
                     ><label>批次名称<input v-model="reviewForm.name" placeholder="可选" /></label
-                    ><label class="wide">允许评测人员
-<select v-model="selectedReviewers" multiple required aria-label="允许评测人员"><option v-for="r in eligibleReviewers" :key="r.id" :value="r.id">{{ r.name }}</option></select>
-<small>每条样本只需一人评测。可选择多位成员领取不同样本。</small></label>
+                    ><p class="wide">创建后可在批次内分配样本。</p>
                     <details class="wide">
                         <summary>评分模板</summary>
                         <textarea v-model="templateJson" rows="7" />
@@ -223,7 +221,50 @@
                         ><span>通过 / 已提交</span>
                     </div>
                 </div>
-                <div v-if="canReview && batch.status === 'in_progress'" class="tools">
+                <section v-if="assignedBatch && batch.assignment" class="card assignment-panel">
+                    <h3>任务分配</h3>
+                    <p>待分配 {{ batch.assignment.unassigned }} 条</p>
+                    <table v-if="batch.assignment.progress.length">
+                        <thead><tr><th>评测员</th><th>已分配</th><th>已提交</th><th>剩余</th></tr></thead>
+                        <tbody>
+                            <tr v-for="member in batch.assignment.progress" :key="member.reviewer">
+                                <td>{{ member.name }} <small v-if="needsReassignment(member.reviewer) && member.assigned > member.submitted">待改派</small></td>
+                                <td>{{ member.assigned }}</td>
+                                <td>{{ member.submitted }}</td>
+                                <td>{{ member.assigned - member.submitted }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <p v-if="assignmentPeopleError" role="alert" class="team-error">
+                        {{ assignmentPeopleError }}
+                        <button type="button" @click="loadAssignmentPeople()">重试</button>
+                    </p>
+                    <form v-if="canAssign && batch.status === 'in_progress' && batch.assignment.unassigned" class="grid" @submit.prevent="assignBatch">
+                        <label>评测员
+                            <select v-model="selectedReviewers" multiple required aria-label="分配评测员">
+                                <option v-for="person in eligibleReviewers" :key="person.id" :value="person.id">{{ person.name }}</option>
+                            </select>
+                        </label>
+                        <label>分配方式
+                            <select v-model="assignmentMode">
+                                <option value="average">平均分配剩余样本</option>
+                                <option value="manual">按人设定数量</option>
+                            </select>
+                        </label>
+                        <div v-if="assignmentMode === 'manual' && selectedReviewers.length" class="wide grid">
+                            <label v-for="uid in selectedReviewers" :key="uid">{{ reviewerName(uid) }}的样本数
+                                <input v-model.number="assignmentCounts[uid]" type="number" min="1" :max="batch.assignment.unassigned" required />
+                            </label>
+                        </div>
+                        <div v-if="allocationPlan.length" class="wide">
+                            <small>分配预览：{{ allocationPlan.map(entry => reviewerName(entry.reviewer) + ' ' + entry.count + ' 条').join('，') }}</small>
+                        </div>
+                        <div class="wide">
+                            <button class="primary" :disabled="busy || !validAllocation">确认分配</button>
+                        </div>
+                    </form>
+                </section>
+                <div v-if="!assignedBatch && canReview && batch.status === 'in_progress'" class="tools">
                     <label class="bulk-count">领取数量<input v-model.number="claimCount" type="number" min="1" max="10000" /></label>
                     <button :disabled="busy" @click="claimMany">批量领取待领取样本</button>
                     <small>按列表顺序领取，已领取的样本不会重复分配。</small>
@@ -248,7 +289,7 @@
                             ><span class="badge">{{ itemState(item) }}</span
                             ><button
                                 v-if="
-                                    canReview &&
+                                    !assignedBatch && canReview &&
                                     item.status === 'pending' &&
                                     batch.status === 'in_progress'
                                 "
@@ -256,12 +297,12 @@
                             >
                                 领取此条</button
                             ><button
-                                v-if="owned"
+                                v-if="owned && !assignedBatch"
                                 @click="actItem('release', { reason: '本人释放' })"
                             >
                                 释放</button
                             ><button
-                                v-if="canDevelop && !owned && item.status === 'claimed' && batch.status === 'in_progress'"
+                                v-if="!assignedBatch && canDevelop && !owned && item.status === 'claimed' && batch.status === 'in_progress'"
                                 :disabled="busy"
                                 @click="releaseClaim"
                             >
@@ -274,6 +315,21 @@
                                 重开
                             </button>
                         </div>
+                        <details v-if="canAssign && assignedBatch && item.status === 'claimed' && batch.status === 'in_progress'"
+                            :key="item.id" class="card reassign-panel">
+                            <summary>改派此条样本</summary>
+                            <p v-if="Object.keys(item.saved || {}).length">原评测员已保存草稿，改派后将归档草稿，新评测员从空白表单开始。</p>
+                            <form class="grid" @submit.prevent="reassignItem">
+                                <label>新评测员
+                                    <select v-model="reassignTo" required>
+                                        <option value="">请选择</option>
+                                        <option v-for="person in eligibleReviewers.filter(person => person.id !== item.owner)" :key="person.id" :value="person.id">{{ person.name }}</option>
+                                    </select>
+                                </label>
+                                <label>改派原因<input v-model.trim="reassignReason" required /></label>
+                                <div class="wide"><button type="submit" :disabled="busy || !reassignTo || !reassignReason">确认改派</button></div>
+                            </form>
+                        </details>
                         <div class="columns">
                             <section class="card">
                                 <h3>{{ dpoContent ? "Prompt" : "Input" }}</h3>
@@ -536,6 +592,7 @@ const teamWorkspace = inject('teamWorkspace', null)
 const router = useRouter()
 const can = permission => props.project?.permissions?.includes(permission) ?? false
 const canDevelop = computed(() => can('reviews.manage')),
+    canAssign = computed(() => can('reviews.assign')),
     canReview = computed(() => can('reviews.participate'))
 const titles = {
         sources: '来源与生成情况',
@@ -565,7 +622,7 @@ const titles = {
     }
 const tabs = computed(() => [
     ...(can('lineage.view') ? ['sources'] : []),
-    ...(canDevelop.value || canReview.value ? ['reviews'] : []),
+    ...(canDevelop.value || canAssign.value || canReview.value ? ['reviews'] : []),
     ...(can('datasets.export') || can('reviews.export') ? ['exports'] : [])
 ])
 const exportFormats = computed(() => Object.fromEntries(Object.entries(formats).filter(([key]) =>
@@ -593,7 +650,32 @@ const tab = ref(tabs.value[0]),
     reason = ref(''),
     baseline = ref(''),
     claimCount = ref(20)
-const eligibleReviewers=ref([]), selectedReviewers=ref([props.user.id])
+const eligibleReviewers = ref([])
+const selectedReviewers = ref([])
+const assignmentPeopleReady = ref(false)
+const assignmentPeopleError = ref('')
+const assignmentMode = ref('average')
+const assignmentCounts = ref({})
+const reassignTo = ref('')
+const reassignReason = ref('')
+const assignedBatch = computed(() => batch.value?.assignment_mode === 'assigned')
+const allocationPlan = computed(() => {
+    const staff = selectedReviewers.value
+    const total = batch.value?.assignment?.unassigned ?? 0
+    if (!staff.length) return []
+    return staff.map((reviewer, index) => ({
+        reviewer,
+        count: assignmentMode.value === 'average'
+            ? Math.floor(total / staff.length) + Number(index < total % staff.length)
+            : assignmentCounts.value[reviewer] ?? 0
+    }))
+})
+const validAllocation = computed(() => {
+    const plan = allocationPlan.value
+    const count = plan.reduce((total, entry) => total + entry.count, 0)
+    return assignmentPeopleReady.value && count > 0 && count <= (batch.value?.assignment?.unassigned ?? 0) &&
+        plan.every(entry => Number.isInteger(entry.count) && (assignmentMode.value === 'average' || entry.count > 0))
+})
 const reviewListLoading = ref(false)
 const reviewListLoaded = ref(false)
 const reviewListError = ref('')
@@ -631,7 +713,7 @@ const choices = computed(() => [
     item = computed(() => batch.value?.items[index.value]),
     owned = computed(
         () =>
-            item.value?.owner === props.user.id &&
+            canReview.value && item.value?.owner === props.user.id &&
             item.value?.status === 'claimed' &&
             batch.value.status === 'in_progress'
     )
@@ -688,7 +770,13 @@ const formState = () =>
             rejected: '较差回答'
         })[k] || k,
     itemState = (i) =>
-        i.status === 'submitted'
+        assignedBatch.value && i.status !== 'submitted' && i.owner && needsReassignment(i.owner)
+            ? '待改派'
+            : assignedBatch.value && i.status === 'claimed'
+                ? i.owner === props.user.id ? '分配给我' : reviewerName(i.owner)
+                : assignedBatch.value && i.status === 'pending'
+                    ? '待分配'
+                    : i.status === 'submitted'
             ? result(i.decision?.conclusion)
             : i.status === 'claimed'
               ? i.owner === props.user.id
@@ -745,11 +833,7 @@ async function loadReviewChoices() {
     reviewChoicesReady.value = false
     reviewChoicesError.value = ''
     try {
-        const [reviewers] = await Promise.all([
-            request(`/team/projects/${props.project.id}/reviewers`),
-            loadSourceChoices()
-        ])
-        eligibleReviewers.value = reviewers
+        await loadSourceChoices()
         reviewChoicesReady.value = true
     } catch (cause) {
         reviewChoicesError.value = cause.message
@@ -793,6 +877,49 @@ async function refresh() {
         }
     })
 }
+async function loadAssignmentPeople() {
+    if (!canAssign.value && !canDevelop.value) return
+    assignmentPeopleReady.value = false
+    assignmentPeopleError.value = ''
+    try {
+        eligibleReviewers.value = await request(`/team/projects/${props.project.id}/reviewers`)
+        assignmentPeopleReady.value = true
+        selectedReviewers.value = selectedReviewers.value.filter(uid => eligibleReviewers.value.some(person => person.id === uid))
+    } catch (cause) {
+        assignmentPeopleError.value = cause.message
+    }
+}
+function reviewerName(uid) {
+    return eligibleReviewers.value.find(person => person.id === uid)?.name ??
+        batch.value?.assignment?.progress.find(person => person.reviewer === uid)?.name ?? uid
+}
+function needsReassignment(uid) {
+    return assignmentPeopleReady.value && !eligibleReviewers.value.some(person => person.id === uid)
+}
+async function assignBatch() {
+    if (!validAllocation.value || !discard()) return
+    await action(async () => {
+        await request(`/api/v1/team-data/reviews/${batch.value.id}/assign`, {
+            version: batch.value.version,
+            allocations: allocationPlan.value.filter(entry => entry.count > 0)
+        })
+        await openRaw(batch.value.id, index.value)
+        notice.value = '评测样本已分配。'
+    })
+}
+async function reassignItem() {
+    if (!discard()) return
+    await action(async () => {
+        await request(`/api/v1/team-data/reviews/${batch.value.id}/assign`, {
+            item_id: item.value.id,
+            version: item.value.version,
+            reviewer: reassignTo.value,
+            reason: reassignReason.value
+        })
+        await openRaw(batch.value.id, index.value)
+        notice.value = '样本已改派。'
+    })
+}
 async function createReview() {
     await action(async () => {
         const r = await request('/api/v1/team-data/reviews', {
@@ -800,21 +927,29 @@ async function createReview() {
             kind: choices.value.find((d) => d.id === reviewForm.value.source)?.kind || 'draft',
             count: reviewForm.value.count || undefined,
             template: JSON.parse(templateJson.value),
-            reviewers: selectedReviewers.value,
+            assignment_mode: 'assigned',
             request_id: uuid()
         })
         await openRaw(r.id)
     })
 }
-async function openRaw(id) {
+async function openRaw(id, position = 0) {
+    const previous = batch.value?.id
     batch.value = await request(`/api/v1/team-data/reviews/${id}`)
-    index.value = 0
+    index.value = Math.min(position, Math.max(0, batch.value.items.length - 1))
+    if (previous !== id) {
+        selectedReviewers.value = []
+        assignmentCounts.value = {}
+    }
     loadItem()
+    if (assignedBatch.value && batch.value.assignment) loadAssignmentPeople()
 }
 async function openBatch(id) {
     await action(() => openRaw(id))
 }
 function loadItem() {
+    reassignTo.value = ''
+    reassignReason.value = ''
     const d = item.value?.decision || item.value?.saved || {}
     scores.value = {}
     unknown.value = {}

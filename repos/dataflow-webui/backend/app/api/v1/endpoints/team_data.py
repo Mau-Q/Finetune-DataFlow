@@ -72,6 +72,12 @@ async def close_review(bid:str,request:Request):
     return call(reviews().close,bid,user,roles,body.get('version'))
 
 
+@router.post('/reviews/{bid}/assign')
+async def assign_reviews(bid:str,request:Request):
+    user,roles=identity(request)
+    return call(reviews().assign,bid,await object_body(request),user,roles)
+
+
 @router.post('/reviews/{bid}/claim')
 async def claim_reviews(bid:str,request:Request):
     user,roles=identity(request);body=await object_body(request)

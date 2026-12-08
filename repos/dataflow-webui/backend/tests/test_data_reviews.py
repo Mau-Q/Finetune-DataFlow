@@ -158,3 +158,52 @@ def test_decision_validation_preserves_claim(setup,overrides):
     payload=decision(i);payload.update(overrides)
     with pytest.raises(LibraryError):s.action(b['id'],i['id'],'submit',payload,'r1',['review'])
     assert s.detail(b['id'],'r1',['review'])['items'][0]['version']==i['version']
+
+def test_assigned_batch_scopes_access_and_preserves_drafts_on_reassignment(setup):
+    _, service, body, _ = setup
+    batch = service.create(dict(body, request_id='assigned', assignment_mode='assigned', reviewers=[]), 'dev')
+    bid = batch['id']
+    manager = ['develop']
+    dispatcher = ['reviews.assign']
+    reviewer = ['review']
+    plan = {'version': 1, 'allocations': [{'reviewer': 'r1', 'count': 1}, {'reviewer': 'r2', 'count': 1}]}
+    assert service.detail(bid, 'dispatch', dispatcher)['assignment']['unassigned'] == 2
+    with pytest.raises(LibraryError) as denied:
+        service.assign(bid, plan, 'dev', manager)
+    assert denied.value.status == 403
+    with pytest.raises(LibraryError) as overallocated:
+        service.assign(bid, dict(plan, allocations=[{'reviewer': 'r1', 'count': 3}]), 'dispatch', dispatcher)
+    assert overallocated.value.status == 409
+    assert service.assign(bid, plan, 'dispatch', dispatcher) == {'assigned': 2}
+    with pytest.raises(LibraryError) as repeated:
+        service.assign(bid, plan, 'dispatch', dispatcher)
+    assert repeated.value.status == 409
+
+    [first] = service.detail(bid, 'r1', reviewer)['items']
+    [second] = service.detail(bid, 'r2', reviewer)['items']
+    assert first['id'] != second['id']
+    with pytest.raises(LibraryError) as denied:
+        service.action(bid, second['id'], 'save', {'version': second['version']}, 'r1', reviewer)
+    assert denied.value.status == 404
+    with pytest.raises(LibraryError):
+        service.claim_many(bid, 1, 'r1', reviewer)
+    saved = service.action(bid, first['id'], 'save', {
+        'version': first['version'], 'draft': {'comment': 'previous evaluator draft'}
+    }, 'r1', reviewer)
+    service.assign(bid, {
+        'version': saved['version'], 'item_id': first['id'], 'reviewer': 'r2', 'reason': '换班'
+    }, 'dispatch', dispatcher)
+    assert all(row['id'] != bid for row in service.list('r1', reviewer))
+    with pytest.raises(LibraryError):
+        service.detail(bid, 'r1', reviewer)
+
+    moved = service.detail(bid, 'r2', reviewer)['items'][0]
+    assert moved['saved'] == {} and 'saved' not in moved['history'][-1]
+    admin_view = service.detail(bid, 'dispatch', dispatcher)
+    assert admin_view['items'][0]['history'][-1]['saved']['comment'] == 'previous evaluator draft'
+    assert admin_view['assignment']['progress'][0]['assigned'] == 2
+    submitted=service.action(bid, moved['id'], 'submit', decision(moved), 'r2', reviewer)
+    with pytest.raises(LibraryError):
+        service.assign(bid, {
+            'version': submitted['version'], 'item_id': moved['id'], 'reviewer': 'r1', 'reason': '换班'
+        }, 'dispatch', dispatcher)

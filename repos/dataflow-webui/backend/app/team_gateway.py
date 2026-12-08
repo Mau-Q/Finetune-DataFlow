@@ -321,7 +321,7 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
     @app.get('/team/projects/{pid}/reviewers')
     def eligible_reviewers(pid:str,request:Request):
         user=actor(request);project=store.access(user['id'],pid)
-        if 'reviews.manage' not in project['permissions']:raise LibraryError('需要管理评测批次权限',403)
+        if not {'reviews.manage','reviews.assign'} & project['permissions']:raise LibraryError('需要管理或分配评测任务权限',403)
         with store.tx() as c:
             return [{'id':r['id'],'name':r['name']} for r in c.execute('SELECT u.id,u.name,m.roles FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND u.enabled=1',(pid,)) if 'reviews.participate' in effective(r['roles'].split(','))]
 
@@ -403,9 +403,35 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
                     for v in value:check_paths(v)
             if not local_mode:
                 check_paths(payload)
-        if request.url.path=='/api/v1/team-data/reviews' and request.method=='POST':
-            for reviewer in payload.get('reviewers',[]):
-                if 'reviews.participate' not in store.access(reviewer,pid)['permissions']:raise LibraryError('评测成员未获当前项目评测权限',400)
+        if request.method=='POST':
+            if request.url.path=='/api/v1/team-data/reviews':
+                reviewers = payload.get('reviewers', []) if isinstance(payload, dict) else []
+            elif re.fullmatch(r'/api/v1/team-data/reviews/[^/]+/assign', request.url.path):
+                plan = payload if isinstance(payload, dict) else {}
+                if 'item_id' in plan:
+                    assignments = [plan]
+                else:
+                    assignments = plan.get('allocations', [])
+                if not isinstance(assignments, list) or any(not isinstance(entry, dict) for entry in assignments):
+                    raise LibraryError('分配计划无效')
+                reviewers = [entry.get('reviewer') for entry in assignments]
+            else:
+                reviewers = []
+            if not isinstance(reviewers, list) or any(not isinstance(uid, str) or not uid for uid in reviewers):
+                raise LibraryError('评测成员无效')
+            if reviewers:
+                # Use active project memberships, including an explicit enabled check.
+                with store.tx() as c:
+                    eligible = {r['id']: r['name'] for r in c.execute(
+                        'SELECT u.id,u.name,m.roles FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND u.enabled=1',
+                        (pid,)
+                    ) if 'reviews.participate' in effective(r['roles'].split(','))}
+                if any(uid not in eligible for uid in reviewers):
+                    raise LibraryError('评测成员未获当前项目评测权限或账号不可用',400)
+                if request.url.path.endswith('/assign'):
+                    payload['reviewer_names'] = {uid: eligible[uid] for uid in reviewers}
+                    body = json.dumps(payload).encode()
+
         if serving_write and 'manage' not in project['roles']:
             import yaml
             from app.services.personal_execution import values, personal
@@ -427,7 +453,7 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
             worker_roles.append('develop')
         if 'reviews.participate' in permissions:
             worker_roles.append('review')
-        worker_roles.extend(sorted(permissions & {'datasets.export','reviews.export'}))
+        worker_roles.extend(sorted(permissions & {'datasets.export','reviews.export','reviews.assign'}))
         headers.update({'x-team-user':user['id'],'x-team-roles':','.join(worker_roles)})
         # Serialize gateway writes per project; workers retain their own file/DB locks.
         async with app.state.write_locks.setdefault(pid,asyncio.Lock()):

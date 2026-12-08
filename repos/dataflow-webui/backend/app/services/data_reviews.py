@@ -57,8 +57,14 @@ class DataReviews:
                 count=body.get('count',len(rows));seed=body.get('seed',0)
                 if type(count) is not int or not 1<=count<=len(rows):raise LibraryError('抽样数量超出可选范围')
                 if not isinstance(seed,(str,int)):raise LibraryError('抽样种子无效')
+                assignment_mode=body.get('assignment_mode','claim')
+                if assignment_mode not in ('claim','assigned'):
+                    raise LibraryError('评测分配方式无效')
                 reviewers=body.get('reviewers',[])
-                if not reviewers or not isinstance(reviewers,list) or any(not isinstance(x,str) for x in reviewers):raise LibraryError('请选择允许评测人员')
+                if not isinstance(reviewers,list) or any(not isinstance(x,str) or not x for x in reviewers) or (assignment_mode=='claim' and not reviewers):
+                    raise LibraryError('请选择允许评测人员')
+                if assignment_mode=='assigned':
+                    reviewers=[]
                 template=copy.deepcopy(body.get('template') or DEFAULT_TEMPLATE)
                 dims=template.get('dimensions',[])
                 if not dims or any(not isinstance(d.get('id'),str) or not isinstance(d.get('name'),str) for d in dims) or len({d['id'] for d in dims})!=len(dims):raise LibraryError('评分模板无效')
@@ -66,6 +72,8 @@ class DataReviews:
                 positions=list(range(len(rows))) if count==len(rows) else sorted(random.Random(seed).sample(range(len(rows)),count))
                 bid='review_'+uuid.uuid4().hex
                 batch={'id':bid,'source':rec['id'],'draft_id':rec.get('draft_id',rec['id']),'kind':kind,'name':body.get('name') or rec['name']+' · 人工评测','total_available':len(rows),'count':count,'seed':seed,'sampled':count<len(rows),'template':template,'reviewers':list(dict.fromkeys(reviewers)),'created_by':actor,'created_at':_now(),'status':'in_progress','version':1,'media_bindings':rec.get('media_bindings',{}),'modality':rec['modality'],'training_type':rec.get('training_type','sft')}
+                if assignment_mode=='assigned':
+                    batch['assignment_mode']='assigned'
                 c.execute('INSERT INTO review_batches VALUES(?,?,?)',(bid,actor+':'+key,self.db.encode(batch)))
                 task_cache={}
                 for position in positions:
@@ -95,33 +103,60 @@ class DataReviews:
         row=c.execute('SELECT payload FROM review_batches WHERE id=?',(bid,)).fetchone()
         if not row:raise LibraryError('评测批次不存在',404)
         batch=json.loads(row[0])
-        if not set(roles)&{'manage','develop'} and actor not in batch['reviewers']:raise LibraryError('评测批次不存在',404)
+        if self._review_scope(batch,actor,roles) is None:raise LibraryError('评测批次不存在',404)
         return batch
 
+    @staticmethod
+    def _review_scope(batch,actor,roles):
+        assigned=batch.get('assignment_mode')=='assigned'
+        if set(roles)&{'manage','develop'} or (assigned and 'reviews.assign' in roles):
+            return 'all'
+        if actor in batch['reviewers']:
+            if not assigned:
+                return 'all'
+            if 'review' in roles:
+                return 'mine'
+        return None
+
     def list(self,actor,roles):
-        manager=bool(set(roles)&{'manage','develop'})
         with self.db.reading() as c:
             batches=[json.loads(r[0]) for r in c.execute('SELECT payload FROM review_batches ORDER BY rowid DESC')]
-            return [self._summarize_batch(c,b,include=False) for b in batches if manager or actor in b['reviewers']]
+            result=[]
+            for batch in batches:
+                scope=self._review_scope(batch,actor,roles)
+                if scope is None:
+                    continue
+                review=self._summarize_batch(c,batch,include=False,owner=actor if scope=='mine' else None)
+                if scope=='all' or review['summary']['total']:
+                    result.append(review)
+            return result
 
     def detail(self,bid,actor,roles,include=True):
         with self.db.reading() as c:
-            return self._summarize_batch(c,self._batch(c,bid,actor,roles),include)
+            batch=self._batch(c,bid,actor,roles)
+            mine=self._review_scope(batch,actor,roles)=='mine'
+            result=self._summarize_batch(c,batch,include,owner=actor if mine else None)
+            if mine and not result['summary']['total']:
+                raise LibraryError('评测批次不存在',404)
+            return result
 
     @staticmethod
-    def _summarize_batch(c,batch,include):
+    def _summarize_batch(c,batch,include,owner=None):
+        where=' FROM review_items WHERE batch=?'
+        args=[batch['id']]
+        if owner is not None:
+            where+=" AND json_extract(payload, '$.owner')=?"
+            args.append(owner)
         if include:
-            rows=c.execute('SELECT payload FROM review_items WHERE batch=? ORDER BY rowid',(batch['id'],))
+            query='SELECT payload'+where+' ORDER BY rowid'
         else:
-            # Keep large sample text, source snapshots and revision history inside SQLite.
-            rows=c.execute("""
-                SELECT json_object(
-                    'status', json_extract(payload, '$.status'),
-                    'skipped', json_extract(payload, '$.skipped'),
-                    'decision', json_extract(payload, '$.decision')
-                )
-                FROM review_items WHERE batch=?
-            """,(batch['id'],))
+            query="""SELECT json_object(
+                'status', json_extract(payload, '$.status'),
+                'skipped', json_extract(payload, '$.skipped'),
+                'decision', json_extract(payload, '$.decision'),
+                'owner', json_extract(payload, '$.owner')
+            )"""+where
+        rows=c.execute(query,args)
         items=[json.loads(row[0]) for row in rows]
         submitted=[i for i in items if i['status']=='submitted']
         summary={'total':len(items),'submitted':len(submitted),'pending':len(items)-len(submitted),'pass':sum(i['decision']['conclusion']=='pass' for i in submitted),'needs_changes':sum(i['decision']['conclusion']=='needs_changes' for i in submitted),'reject':sum(i['decision']['conclusion']=='reject' for i in submitted),'skipped':sum(i['skipped'] for i in items),'unjudgeable':sum(any(isinstance(v,dict) for v in i['decision']['scores'].values()) for i in submitted)}
@@ -130,8 +165,29 @@ class DataReviews:
         summary['dimensions']={d['id']:{str(n):sum(i['decision']['scores'].get(d['id'])==n for i in submitted) for n in range(1,6)} for d in batch['template']['dimensions']}
         summary['tags']={tag:sum(tag in i['decision'].get('tags',[]) for i in submitted) for tag in batch['template']['tags']}
         result=dict(batch,summary=summary)
-        if include:result['items']=items
+        if batch.get('assignment_mode')=='assigned':
+            if owner is not None:
+                result.update(count=summary['total'],total_available=summary['total'],reviewers=[owner])
+                result.pop('assignee_names',None)
+            else:
+                progress={}
+                for item in items:
+                    uid=item.get('owner')
+                    if not uid:
+                        continue
+                    stats=progress.setdefault(uid,{'reviewer':uid,'name':batch.get('assignee_names',{}).get(uid,uid),'assigned':0,'submitted':0})
+                    stats['assigned']+=1
+                    stats['submitted']+=item['status']=='submitted'
+                result['assignment']={'unassigned':summary['total']-sum(p['assigned'] for p in progress.values()),'progress':list(progress.values())}
+        if include:result['items']=[DataReviews._participant_item(item) for item in items] if owner is not None else items
         return result
+
+    @staticmethod
+    def _participant_item(item):
+        return dict(item,history=[
+            {key:value for key,value in entry.items() if key!='saved'}
+            if 'assigned_by' in entry else entry for entry in item.get('history',[])
+        ])
 
     def _validate_decision(self,batch,body):
         scores=body.get('scores',{});conclusion=body.get('conclusion');comment=body.get('comment','');tags=body.get('tags',[])
@@ -149,11 +205,82 @@ class DataReviews:
             raise LibraryError('所有必评维度需要 1–5 整数或无法判断原因')
         return {'scores':scores,'conclusion':conclusion,'comment':comment,'tags':tags}
 
+    def assign(self,bid,plan,actor,roles):
+        if not set(roles)&{'manage','reviews.assign'}:
+            raise LibraryError('需要分配评测任务权限',403)
+        with self.lib._writing():
+            with self.db.transaction() as c:
+                batch=self._batch(c,bid,actor,roles)
+                if batch.get('assignment_mode')!='assigned' or batch['status']!='in_progress':
+                    raise LibraryError('当前批次不能分配任务',409)
+                if 'item_id' in plan:
+                    self._reassign(c,batch,plan,actor)
+                    counts={plan['reviewer']:1}
+                else:
+                    if batch['version']!=plan.get('version'):
+                        raise LibraryError('批次已更新，请刷新后重新分配',409)
+                    counts=self._allocate(c,batch,plan.get('allocations'),actor)
+                batch['reviewers']=list(dict.fromkeys([*batch['reviewers'],*counts]))
+                names=plan.get('reviewer_names',{})
+                if isinstance(names,dict):
+                    batch.setdefault('assignee_names',{}).update({
+                        uid:names[uid] for uid in counts if isinstance(names.get(uid),str)
+                    })
+                batch['version']+=1
+                c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(batch),bid))
+                return {'assigned':sum(counts.values())}
+
+    def _allocate(self,c,batch,allocations,actor):
+        if not isinstance(allocations,list) or not allocations:
+            raise LibraryError('请选择评测人员并填写分配数量')
+        counts={}
+        for entry in allocations:
+            if not isinstance(entry,dict):
+                raise LibraryError('分配计划无效')
+            reviewer,count=entry.get('reviewer'),entry.get('count')
+            if not isinstance(reviewer,str) or not reviewer or reviewer in counts or type(count) is not int or count<1:
+                raise LibraryError('评测人员不能重复，分配数量须为正整数')
+            counts[reviewer]=count
+        total=sum(counts.values())
+        if total>batch['count']:
+            raise LibraryError('分配数量超出待分配样本数',409)
+        rows=c.execute("SELECT payload FROM review_items WHERE batch=? AND json_extract(payload,'$.status')='pending' ORDER BY rowid LIMIT ?",(batch['id'],total)).fetchall()
+        if len(rows)!=total:
+            raise LibraryError('分配数量超出待分配样本数，请刷新',409)
+        items=iter(rows)
+        for reviewer,count in counts.items():
+            for _ in range(count):
+                self._assign_item(c,json.loads(next(items)[0]),reviewer,actor,'')
+        return counts
+
+    def _reassign(self,c,batch,plan,actor):
+        reviewer,reason=plan.get('reviewer'),plan.get('reason')
+        if not isinstance(reviewer,str) or not reviewer or not isinstance(reason,str) or not reason.strip():
+            raise LibraryError('请选择新的评测员并填写改派原因')
+        row=c.execute('SELECT payload FROM review_items WHERE id=? AND batch=?',(plan['item_id'],batch['id'])).fetchone()
+        if not row:
+            raise LibraryError('评测项不存在',404)
+        item=json.loads(row[0])
+        if item['version']!=plan.get('version') or item['status']!='claimed':
+            raise LibraryError('评测项状态已变化，请刷新后再改派',409)
+        if item['owner']==reviewer:
+            raise LibraryError('请选择不同的评测员')
+        self._assign_item(c,item,reviewer,actor,reason.strip())
+
+    def _assign_item(self,c,item,reviewer,actor,reason):
+        item['history'].append({
+            'assigned_by':actor,'assigned_to':reviewer,'previous_owner':item['owner'],
+            'reason':reason,'saved':item.get('saved') or {},'time':_now()
+        })
+        item.update(status='claimed',owner=reviewer,saved={},skipped=False,version=item['version']+1)
+        c.execute('UPDATE review_items SET payload=? WHERE id=?',(self.db.encode(item),item['id']))
+
     def claim_many(self,bid,count,actor,roles):
         if type(count) is not int or not 1<=count<=10000:raise LibraryError('领取数量需为 1–10000 的整数')
         with self.lib._writing():
             with self.db.transaction() as c:
                 b=self._batch(c,bid,actor,roles)
+                if b.get('assignment_mode')=='assigned':raise LibraryError('该批次由管理人员分配',409)
                 if 'review' not in roles or actor not in b['reviewers']:raise LibraryError('未获此批次评测权限',403)
                 if b['status']!='in_progress':raise LibraryError('批次已关闭或完成',409)
                 claimed=[]
@@ -173,7 +300,14 @@ class DataReviews:
                 result=c.execute('SELECT payload FROM review_items WHERE id=? AND batch=?',(iid,bid)).fetchone()
                 if not result:raise LibraryError('评测项不存在',404)
                 item=json.loads(result[0]);key=body.get('request_id')
-                if operation in {'submit','revise'} and item.get('decision') and key and item['decision'].get('request_id')==key and item['decision']['reviewer']==actor:return item
+                if b.get('assignment_mode')=='assigned':
+                    if operation in {'claim','release'}:
+                        raise LibraryError('该批次由管理人员分配，不能领取或释放',409)
+                    if operation!='reopen' and ('review' not in roles or item['owner']!=actor):
+                        raise LibraryError('此样本未分配给你',404)
+                hide_drafts=self._review_scope(b,actor,roles)=='mine'
+                if operation in {'submit','revise'} and item.get('decision') and key and item['decision'].get('request_id')==key and item['decision']['reviewer']==actor:
+                    return self._participant_item(item) if hide_drafts else item
                 if body.get('version')!=item['version']:raise LibraryError('评测项已更新，请刷新',409)
                 manager=bool(set(roles)&{'manage','develop'})
                 if operation=='reopen':
@@ -181,6 +315,8 @@ class DataReviews:
                     if item['decision']:item['history'].append(item['decision'])
                     item.update(status='pending',owner=None,decision=None,saved={},revision=item['original_revision'],row=item['original_row'])
                     b['status']='in_progress'
+                    if b.get('assignment_mode')=='assigned':
+                        b['version']+=1
                 else:
                     if b['status'] in {'closed','completed'}:raise LibraryError('批次已关闭或完成',409)
                     if operation=='release' and manager:
@@ -219,7 +355,7 @@ class DataReviews:
                 c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
                 if all(json.loads(r[0])['status']=='submitted' for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))):
                     b['status']='completed';c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
-                return item
+                return self._participant_item(item) if hide_drafts else item
 
     def close(self,bid,actor,roles,version):
         if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)

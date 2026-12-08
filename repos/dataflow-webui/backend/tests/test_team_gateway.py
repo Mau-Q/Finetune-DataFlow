@@ -388,3 +388,33 @@ def test_development_keeps_native_local_paths_and_csrf(tmp_path):
         assert response.status_code == 200, response.text
         client.headers['X-CSRF-Token'] = 'wrong'
         assert client.post('/api/v1/library/inputs/choose-local').status_code == 403
+
+def test_dispatch_permission_is_separate_and_checks_active_project_members(tmp_path):
+    workers = FakeWorkers()
+    app = create_gateway(tmp_path/'state', workers, secure=False)
+    store = app.state.store
+    store.initialize('owner', PASS, tmp_path/'workspace')
+    with TestClient(app) as owner, TestClient(app) as dispatcher, TestClient(app) as reviewer:
+        admin = login(owner)
+        def account(name, grants):
+            return store.create_user(admin, name, PASS, [{'project':'default','permissions':grants}])['user_id']
+        account('dispatcher', ['reviews.assign'])
+        target = account('reviewer', ['reviews.participate'])
+        inactive = account('inactive', ['reviews.participate'])
+        account('manager', ['reviews.manage'])
+        store.disable(admin, inactive, False)
+        assert login(dispatcher, 'dispatcher')['admin'] == 0
+        login(reviewer, 'reviewer')
+        dispatcher.headers['X-Project-ID'] = reviewer.headers['X-Project-ID'] = 'default'
+        base='/api/v1/team-data/reviews'
+        plan={'version':1,'allocations':[{'reviewer':target,'count':1}]}
+        assert dispatcher.get(base).status_code == 200
+        assert dispatcher.post(base, json={'assignment_mode':'assigned'}).status_code == 403
+        assert reviewer.post(base+'/b/assign', json=plan).status_code == 403
+        assert dispatcher.post(base+'/b/assign', json=plan).status_code == 200
+        assert dispatcher.post(base+'/b/assign', json={
+            'version':1,'item_id':'i','reviewer':inactive,'reason':'change'
+        }).status_code == 400
+        people=dispatcher.get('/team/projects/default/reviewers').json()
+        assert target in {entry['id'] for entry in people}
+        assert inactive not in {entry['id'] for entry in people}

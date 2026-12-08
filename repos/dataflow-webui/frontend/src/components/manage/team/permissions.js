@@ -25,7 +25,7 @@ export function hasModule(project) {
 }
 
 export function hasWorkspace(project) {
-    return ['lineage.view', 'reviews.manage', 'reviews.participate', 'datasets.export', 'reviews.export']
+    return ['lineage.view', 'reviews.manage', 'reviews.assign', 'reviews.participate', 'datasets.export', 'reviews.export']
         .some(permission => project?.permissions?.includes(permission))
 }
 
