@@ -109,3 +109,35 @@ test('renders strong emphasis and inline math while preserving literal markup sa
     assert.match(parts[5].html, /^<strong>.*class="katex"/)
     assert.match(parts[5].html, /&lt;b&gt;literal&lt;\/b&gt;/)
 })
+
+test('renders the NTED equation with a formatted name on the left and no delimiters', () => {
+    const equation = String.raw`\mathit { N T E D } = 1 - \frac { 1 } { N } \sum _ { i = 1 } ^ { N } \operatorname { T D } \left( t _ { i } , \hat { t } _ { i } \right) / \operatorname* { m a x } \left( \operatorname { n o d e } ( t _ { i } ) , \operatorname { n o d e } ( \hat { t } _ { i } ) \right)`
+    const parts = reviewMathParts(equation)
+    assert.equal(parts.length, 1)
+    assert.match(parts[0].html, /katex-display/)
+    assert.match(parts[0].html, /∑/)
+})
+
+test('renders HTML evidence table spans, formulas, and captions', () => {
+    const source = [
+        '<TABLE><thead><tr><th rowspan="2">Model</th><th colspan="2">Text-only</th></tr>',
+        '<tr><th>Acc</th><th>Rate</th></tr></thead>',
+        '<tbody><tr><td>Adaptive GRPO</td><td>$x_i^2$</td><td>0.25<sup>†</sup></td></tr></tbody></TABLE>',
+        'Table 8: The ablation study of Adaptive GRPO.'
+    ].join('\n')
+    const parts = reviewMathParts(source)
+    assert.equal(parts.length, 2)
+    assert.match(parts[0].table, /<th rowspan="2">Model<\/th>/)
+    assert.match(parts[0].table, /<th colspan="2">Text-only<\/th>/)
+    assert.match(parts[0].table, /class="katex"/)
+    assert.match(parts[0].table, /<td>0\.25<sup>†<\/sup><\/td>/)
+    assert.equal(parts[1].text, '\nTable 8: The ablation study of Adaptive GRPO.')
+})
+
+test('keeps non-table markup and invalid spans inert in HTML evidence', () => {
+    const source = '<table id="ignore"><tr><td rowspan=-2 title="colspan=3" colspan="2" style="color:red"><img src=x onerror=alert(1)>A &amp; B &#60;b&#62;</td></tr></table>'
+    const [part] = reviewMathParts(source)
+    assert.equal(part.table, '<table><tr><td colspan="2">&lt;img src=x onerror=alert(1)&gt;A &amp; B &lt;b&gt;</td></tr></table>')
+    const incomplete = '<table><tr><td>Incomplete</tr></table>'
+    assert.deepEqual(reviewMathParts(incomplete), [{ text: incomplete }])
+})
