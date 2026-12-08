@@ -216,27 +216,34 @@
                     </div>
                 </div>
                 <section v-if="canManageReviews && batch.assignment" class="card assignment-panel">
-                    <h3>评测进度</h3>
-                    <p>
-                        {{ batch.assignment.progress.length }} 位评测员 ·
-                        已提交 {{ batch.summary.submitted }} / {{ batch.summary.total }} 条
-                        （{{ completionPercent(batch.summary.submitted, batch.summary.total) }}） ·
-                        {{ assignedBatch ? '待分配' : '待领取' }} {{ batch.assignment.unassigned }} 条
-                    </p>
-                    <table v-if="batch.assignment.progress.length">
-                        <thead>
-                            <tr><th scope="col">评测员</th><th scope="col">{{ assignedBatch ? '已分配' : '已领取' }}</th><th scope="col">已提交</th><th scope="col">待提交</th><th scope="col">完成率</th></tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="member in batch.assignment.progress" :key="member.reviewer">
-                                <td>{{ reviewerName(member.reviewer) }} <small v-if="assignedBatch && needsReassignment(member.reviewer) && member.assigned > member.submitted">待改派</small></td>
-                                <td>{{ member.assigned }}</td>
-                                <td>{{ member.submitted }}</td>
-                                <td>{{ member.assigned - member.submitted }}</td>
-                                <td>{{ completionPercent(member.submitted, member.assigned) }}</td>
-                            </tr>
-                        </tbody>
-                    </table>
+                    <details :key="batch.id" class="review-progress">
+                        <summary>
+                            <strong>评测进度</strong>
+                            <span class="progress-summary">
+                                {{ batch.assignment.progress.length }} 位评测员 ·
+                                已提交 {{ batch.summary.submitted }} / {{ batch.summary.total }} 条
+                                （{{ completionPercent(batch.summary.submitted, batch.summary.total) }}） ·
+                                {{ assignedBatch ? '待分配' : '待领取' }} {{ batch.assignment.unassigned }} 条
+                            </span>
+                        </summary>
+                        <div v-if="batch.assignment.progress.length" class="review-progress-table">
+                            <table>
+                                <thead>
+                                    <tr><th scope="col">评测员</th><th scope="col">{{ assignedBatch ? '已分配' : '已领取' }}</th><th scope="col">已提交</th><th scope="col">待提交</th><th scope="col">完成率</th></tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="member in batch.assignment.progress" :key="member.reviewer">
+                                        <td>{{ reviewerName(member.reviewer) }} <small v-if="assignedBatch && needsReassignment(member.reviewer) && member.assigned > member.submitted">待改派</small></td>
+                                        <td>{{ member.assigned }}</td>
+                                        <td>{{ member.submitted }}</td>
+                                        <td>{{ member.assigned - member.submitted }}</td>
+                                        <td>{{ completionPercent(member.submitted, member.assigned) }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <p v-else class="progress-summary">暂无评测员进度。</p>
+                    </details>
                     <p v-if="assignmentPeopleError" role="alert" class="team-error">
                         {{ assignmentPeopleError }}
                         <button type="button" @click="loadAssignmentPeople()">重试</button>
@@ -278,21 +285,28 @@
                 <p v-if="!item && error" role="alert" class="team-error feedback">{{ error }}</p>
                 <p v-if="!item && notice" role="status" class="feedback">{{ notice }}</p>
                 <p class="feedback" v-if="batch.summary.submitted">问题标签统计：{{ Object.entries(batch.summary.tags || {}).filter(([, count]) => count).map(([tag, count]) => `${tag} ${count} 条`).join(' · ') || '暂无' }}</p>
+                <div v-if="assignedBatch && canManageReviews" class="tools">
+                    <strong>{{ showAllReviewItems ? '批次样本管理' : '我的评测样本' }}</strong>
+                    <button type="button" :disabled="busy" @click="toggleReviewItems">
+                        {{ showAllReviewItems ? '返回我的样本' : '管理全部样本' }}
+                    </button>
+                </div>
+                <p v-if="assignedBatch && !showAllReviewItems && !reviewItems.length" class="empty">当前没有分配给你的样本。</p>
                 <div v-if="item" ref="reviewWorkbench" class="workbench">
                     <aside>
                         <button
-                            v-for="(i, n) in batch.items"
+                            v-for="(i, n) in reviewItems"
                             :key="i.id"
                             :class="{ selected: n === index }"
                             @click="selectItem(n)"
                         >
-                            样本 {{ n + 1 }}<small>{{ itemState(i) }}</small>
+                            样本 {{ n + 1 }}<small v-if="itemState(i)">{{ itemState(i) }}</small>
                         </button>
                     </aside>
                     <div class="review-body">
                         <div class="tools">
-                            <strong>样本 {{ index + 1 }} / {{ batch.items.length }}</strong
-                            ><span class="badge">{{ itemState(item) }}</span
+                            <strong>样本 {{ index + 1 }} / {{ reviewItems.length }}</strong
+                            ><span v-if="itemState(item)" class="badge">{{ itemState(item) }}</span
                             ><button
                                 v-if="
                                     !assignedBatch && canReview &&
@@ -321,7 +335,7 @@
                                 重开
                             </button>
                         </div>
-                        <details v-if="canManageReviews && assignedBatch && item.status === 'claimed' && batch.status === 'in_progress'"
+                        <details v-if="canManageReviews && assignedBatch && showAllReviewItems && item.status === 'claimed' && batch.status === 'in_progress'"
                             :key="item.id" class="card reassign-panel">
                             <summary>改派此条样本</summary>
                             <p v-if="Object.keys(item.saved || {}).length">原评测员已保存草稿，改派后将归档草稿，新评测员从空白表单开始。</p>
@@ -409,7 +423,7 @@
                                 </fieldset>
                                 <div class="sample-navigation" role="group" aria-label="切换样本">
                                     <button type="button" :disabled="busy || index === 0" @click="selectItem(index - 1)">上一条</button>
-                                    <button type="button" :disabled="busy || index + 1 >= batch.items.length" @click="selectItem(index + 1)">下一条</button>
+                                    <button type="button" :disabled="busy || index + 1 >= reviewItems.length" @click="selectItem(index + 1)">下一条</button>
                                 </div>
                             </div>
                             <fieldset v-if="owned" class="review-fields" :disabled="busy">
@@ -626,6 +640,12 @@ const assignmentCounts = ref({})
 const reassignTo = ref('')
 const reassignReason = ref('')
 const assignedBatch = computed(() => batch.value?.assignment_mode === 'assigned')
+const showAllReviewItems = ref(false)
+const reviewItems = computed(() => {
+    const items = batch.value?.items ?? []
+    if (!assignedBatch.value || (canManageReviews.value && showAllReviewItems.value)) return items
+    return items.filter(sample => sample.owner === props.user.id)
+})
 const allocationPlan = computed(() => {
     const staff = selectedReviewers.value
     const total = batch.value?.assignment?.unassigned ?? 0
@@ -672,7 +692,7 @@ const choices = computed(() => [
             kind: 'release'
         }))
     ]),
-    item = computed(() => batch.value?.items[index.value]),
+    item = computed(() => reviewItems.value[index.value]),
     owned = computed(
         () =>
             canReview.value && item.value?.owner === props.user.id &&
@@ -722,24 +742,19 @@ const formState = () => JSON.stringify([conclusion.value, comment.value, tags.va
             chosen: '优选回答',
             rejected: '较差回答'
         })[k] || k,
-    itemState = (i) =>
-        assignedBatch.value && i.status !== 'submitted' && i.owner && needsReassignment(i.owner)
-            ? '待改派'
-            : assignedBatch.value && i.status === 'claimed'
-                ? i.owner === props.user.id ? '分配给我' : reviewerName(i.owner)
-                : assignedBatch.value && i.status === 'pending'
-                    ? '待分配'
-                    : i.status === 'submitted'
-            ? result(i.decision?.conclusion)
-            : i.status === 'claimed'
-              ? i.owner === props.user.id
-                  ? '我已领取'
-                  : '已被领取'
-              : i.skipped
-                ? '稍后处理'
-                : '待领取',
     draftLocation = (id) => ({ path: '/m/training-datasets', query: { dataset: id } }),
     draftUrl = (id) => router.resolve(draftLocation(id)).href
+function itemState(sample) {
+    if (sample.status === 'submitted') return result(sample.decision?.conclusion)
+    if (assignedBatch.value) {
+        if (!sample.owner) return '待分配'
+        if (sample.owner === props.user.id) return sample.skipped ? '稍后处理' : ''
+        if (needsReassignment(sample.owner)) return '待改派'
+        return sample.skipped ? '稍后处理' : reviewerName(sample.owner)
+    }
+    if (sample.status === 'claimed') return sample.owner === props.user.id ? '我已领取' : '已被领取'
+    return sample.skipped ? '稍后处理' : '待领取'
+}
 async function openDraft(id) {
     if (teamWorkspace && !teamWorkspace.show(false)) return
     await router.push(draftLocation(id))
@@ -813,7 +828,7 @@ async function loadReviewBatches() {
 function refreshWorkspace() {
     if (tab.value === 'reviews' && batch.value) {
         if (!discard()) return
-        return action(() => openRaw(batch.value.id, index.value))
+        return action(() => openRaw(batch.value.id))
     }
     if (tab.value === 'reviews' && reviewCreatePanel.value?.open) loadReviewChoices()
     return refresh()
@@ -860,14 +875,13 @@ async function submitAssignment(plan, successMessage) {
     if (!discard()) return
     await action(async () => {
         const id = batch.value.id
-        const position = index.value
         assignmentPending.value = true
         assignmentMessage.value = ''
         assignmentFailure.value = ''
         try {
             await request(`/api/v1/team-data/reviews/${id}/assign`, plan)
             assignmentMessage.value = successMessage
-            await openRaw(id, position)
+            await openRaw(id)
         } catch (cause) {
             assignmentFailure.value = assignmentMessage.value
                 ? '分配已保存，列表刷新失败。请刷新批次查看最新状态。'
@@ -905,17 +919,19 @@ async function createReview() {
         await openRaw(r.id)
     })
 }
-async function openRaw(id, position = 0) {
-    const previous = batch.value?.id
+async function openRaw(id) {
+    const sameBatch = batch.value?.id === id
+    const selectedId = sameBatch ? item.value?.id : undefined
+    const position = sameBatch ? index.value : 0
     batch.value = await request(`/api/v1/team-data/reviews/${id}`)
-    index.value = Math.min(position, Math.max(0, batch.value.items.length - 1))
-    if (previous !== id) {
+    if (!sameBatch) {
+        showAllReviewItems.value = false
         assignmentMessage.value = ''
         assignmentFailure.value = ''
         selectedReviewers.value = []
         assignmentCounts.value = {}
     }
-    loadItem()
+    restoreSamplePosition(selectedId, position)
     if (canManageReviews.value && batch.value.assignment) loadAssignmentPeople()
 }
 async function openBatch(id) {
@@ -934,8 +950,19 @@ function loadItem() {
     tags.value = d.tags || []
     baseline.value = formState()
 }
+function restoreSamplePosition(id, fallback = 0) {
+    const position = reviewItems.value.findIndex(sample => sample.id === id)
+    index.value = position >= 0 ? position : Math.min(fallback, Math.max(0, reviewItems.value.length - 1))
+    loadItem()
+}
+function toggleReviewItems() {
+    if (busy.value || !discard()) return
+    const selectedId = item.value?.id
+    showAllReviewItems.value = !showAllReviewItems.value
+    restoreSamplePosition(selectedId)
+}
 function selectItem(n) {
-    if (!discard()) return
+    if (busy.value || !discard()) return
     index.value = n
     loadItem()
 }
@@ -954,16 +981,16 @@ function decision() {
     }
 }
 async function itemRaw(operation, extra = {}) {
-    const n = index.value,
-        id = batch.value.id
-    await request(`/api/v1/team-data/reviews/${id}/items/${item.value.id}/${operation}`, {
+    const position = index.value
+    const id = batch.value.id
+    const sampleId = item.value.id
+    await request(`/api/v1/team-data/reviews/${id}/items/${sampleId}/${operation}`, {
         version: item.value.version,
         request_id: uuid(),
         ...extra
     })
     batch.value = await request(`/api/v1/team-data/reviews/${id}`)
-    index.value = n
-    loadItem()
+    restoreSamplePosition(sampleId, position)
 }
 async function actItem(operation, extra = {}) {
     await action(() => itemRaw(operation, extra))
@@ -983,7 +1010,7 @@ async function claimMany() {
     })
 }
 function advanceToPending() {
-    const items = batch.value.items
+    const items = reviewItems.value
     const current = index.value
     const eligible = (sample, n) => n !== current && sample.owner === props.user.id &&
         sample.status === 'claimed' && !sample.skipped
@@ -1307,6 +1334,17 @@ textarea {
 .metrics span {
     font-size: 12px;
     color: var(--team-muted);
+}
+.progress-summary {
+    color: var(--team-muted);
+    margin-inline-start: 12px;
+}
+.review-progress-table {
+    margin-top: 12px;
+    overflow-x: auto;
+}
+.review-progress-table th {
+    white-space: nowrap;
 }
 .workbench {
     display: grid;
