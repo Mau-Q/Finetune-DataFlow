@@ -4,6 +4,7 @@ import json
 import random
 import uuid
 from app.services.data_library import LibraryError, _json_bytes, _hash, _now
+from app.services.dataset_persistence import checkpoint
 from app.services.training_lifecycle import TrainingLifecycle
 
 DEFAULT_TEMPLATE={'dimensions':[{'id':k,'name':n,'required':True} for k,n in [('correctness','正确性'),('support','来源支持'),('usability','表达与可用性')]],'tags':['事实错误','缺少依据','答非所问','格式错误','重复','图片不匹配','其他']}
@@ -208,27 +209,29 @@ class DataReviews:
     def assign(self,bid,plan,actor,roles):
         if not set(roles)&{'manage','reviews.assign'}:
             raise LibraryError('需要分配评测任务权限',403)
-        with self.lib._writing():
-            with self.db.transaction() as c:
-                batch=self._batch(c,bid,actor,roles)
-                if batch.get('assignment_mode')!='assigned' or batch['status']!='in_progress':
-                    raise LibraryError('当前批次不能分配任务',409)
-                if 'item_id' in plan:
-                    self._reassign(c,batch,plan,actor)
-                    counts={plan['reviewer']:1}
-                else:
-                    if batch['version']!=plan.get('version'):
-                        raise LibraryError('批次已更新，请刷新后重新分配',409)
-                    counts=self._allocate(c,batch,plan.get('allocations'),actor)
-                batch['reviewers']=list(dict.fromkeys([*batch['reviewers'],*counts]))
-                names=plan.get('reviewer_names',{})
-                if isinstance(names,dict):
-                    batch.setdefault('assignee_names',{}).update({
-                        uid:names[uid] for uid in counts if isinstance(names.get(uid),str)
-                    })
-                batch['version']+=1
-                c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(batch),bid))
-                return {'assigned':sum(counts.values())}
+        # Assignments only change SQLite rows, so they can commit while an
+        # online backup is compressing dataset files. Schedule a fresh snapshot.
+        with self.db.transaction() as c:
+            batch=self._batch(c,bid,actor,roles)
+            if batch.get('assignment_mode')!='assigned' or batch['status']!='in_progress':
+                raise LibraryError('当前批次不能分配任务',409)
+            if 'item_id' in plan:
+                self._reassign(c,batch,plan,actor)
+                counts={plan['reviewer']:1}
+            else:
+                if batch['version']!=plan.get('version'):
+                    raise LibraryError('批次已更新，请刷新后重新分配',409)
+                counts=self._allocate(c,batch,plan.get('allocations'),actor)
+            batch['reviewers']=list(dict.fromkeys([*batch['reviewers'],*counts]))
+            names=plan.get('reviewer_names',{})
+            if isinstance(names,dict):
+                batch.setdefault('assignee_names',{}).update({
+                    uid:names[uid] for uid in counts if isinstance(names.get(uid),str)
+                })
+            batch['version']+=1
+            c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(batch),bid))
+        checkpoint(self.lib.root.parent)
+        return {'assigned':sum(counts.values())}
 
     def _allocate(self,c,batch,allocations,actor):
         if not isinstance(allocations,list) or not allocations:

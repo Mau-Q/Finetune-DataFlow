@@ -1,5 +1,6 @@
 """Project-local collaboration endpoints, reachable only through the team gateway."""
 from fastapi import APIRouter, HTTPException, Request, Query
+from starlette.concurrency import run_in_threadpool
 from app.core.container import container
 from app.services.data_library import LibraryError
 from app.services.source_progress import SourceProgress
@@ -75,7 +76,8 @@ async def close_review(bid:str,request:Request):
 @router.post('/reviews/{bid}/assign')
 async def assign_reviews(bid:str,request:Request):
     user,roles=identity(request)
-    return call(reviews().assign,bid,await object_body(request),user,roles)
+    plan=await object_body(request)
+    return await run_in_threadpool(lambda: call(reviews().assign,bid,plan,user,roles))
 
 
 @router.post('/reviews/{bid}/claim')

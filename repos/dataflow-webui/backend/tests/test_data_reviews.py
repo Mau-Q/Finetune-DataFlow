@@ -207,3 +207,16 @@ def test_assigned_batch_scopes_access_and_preserves_drafts_on_reassignment(setup
         service.assign(bid, {
             'version': submitted['version'], 'item_id': moved['id'], 'reviewer': 'r1', 'reason': '换班'
         }, 'dispatch', dispatcher)
+
+def test_assignment_commits_while_dataset_backup_holds_the_file_lock(setup):
+    from app.services.dataset_persistence import dataset_lock
+
+    lib, service, body, _ = setup
+    batch = service.create(dict(body, request_id='lock-assigned', assignment_mode='assigned'), 'dev')
+    plan = {'version': 1, 'allocations': [{'reviewer': 'r1', 'count': 2}]}
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with dataset_lock(lib.root.parent):
+            result = executor.submit(service.assign, batch['id'], plan, 'dispatch', ['reviews.assign'])
+            assert result.result(timeout=3) == {'assigned': 2}
+    assert service.detail(batch['id'], 'r1', ['review'])['summary']['total'] == 2

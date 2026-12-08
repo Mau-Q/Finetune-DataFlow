@@ -223,6 +223,9 @@
                 </div>
                 <section v-if="assignedBatch && batch.assignment" class="card assignment-panel">
                     <h3>任务分配</h3>
+                    <p v-if="assignmentPending" role="status">正在保存评测分配…</p>
+                    <p v-if="assignmentMessage" role="status" class="feedback">{{ assignmentMessage }}</p>
+                    <p v-if="assignmentFailure" role="alert" class="team-error feedback">{{ assignmentFailure }}</p>
                     <p>待分配 {{ batch.assignment.unassigned }} 条</p>
                     <table v-if="batch.assignment.progress.length">
                         <thead><tr><th>评测员</th><th>已分配</th><th>已提交</th><th>剩余</th></tr></thead>
@@ -260,7 +263,7 @@
                             <small>分配预览：{{ allocationPlan.map(entry => reviewerName(entry.reviewer) + ' ' + entry.count + ' 条').join('，') }}</small>
                         </div>
                         <div class="wide">
-                            <button class="primary" :disabled="busy || !validAllocation">确认分配</button>
+                            <button class="primary" :disabled="busy || !validAllocation">{{ assignmentPending ? '正在分配…' : '确认分配' }}</button>
                         </div>
                     </form>
                 </section>
@@ -654,6 +657,9 @@ const eligibleReviewers = ref([])
 const selectedReviewers = ref([])
 const assignmentPeopleReady = ref(false)
 const assignmentPeopleError = ref('')
+const assignmentPending = ref(false)
+const assignmentMessage = ref('')
+const assignmentFailure = ref('')
 const assignmentMode = ref('average')
 const assignmentCounts = ref({})
 const reassignTo = ref('')
@@ -858,6 +864,10 @@ async function loadReviewBatches() {
     }
 }
 function refreshWorkspace() {
+    if (tab.value === 'reviews' && batch.value) {
+        if (!discard()) return
+        return action(() => openRaw(batch.value.id, index.value))
+    }
     if (tab.value === 'reviews' && reviewCreatePanel.value?.open) loadReviewChoices()
     return refresh()
 }
@@ -896,29 +906,41 @@ function reviewerName(uid) {
 function needsReassignment(uid) {
     return assignmentPeopleReady.value && !eligibleReviewers.value.some(person => person.id === uid)
 }
-async function assignBatch() {
-    if (!validAllocation.value || !discard()) return
-    await action(async () => {
-        await request(`/api/v1/team-data/reviews/${batch.value.id}/assign`, {
-            version: batch.value.version,
-            allocations: allocationPlan.value.filter(entry => entry.count > 0)
-        })
-        await openRaw(batch.value.id, index.value)
-        notice.value = '评测样本已分配。'
-    })
-}
-async function reassignItem() {
+async function submitAssignment(plan, successMessage) {
     if (!discard()) return
     await action(async () => {
-        await request(`/api/v1/team-data/reviews/${batch.value.id}/assign`, {
-            item_id: item.value.id,
-            version: item.value.version,
-            reviewer: reassignTo.value,
-            reason: reassignReason.value
-        })
-        await openRaw(batch.value.id, index.value)
-        notice.value = '样本已改派。'
+        const id = batch.value.id
+        const position = index.value
+        assignmentPending.value = true
+        assignmentMessage.value = ''
+        assignmentFailure.value = ''
+        try {
+            await request(`/api/v1/team-data/reviews/${id}/assign`, plan)
+            assignmentMessage.value = successMessage
+            await openRaw(id, position)
+        } catch (cause) {
+            assignmentFailure.value = assignmentMessage.value
+                ? '分配已保存，列表刷新失败。请刷新批次查看最新状态。'
+                : cause.message
+        } finally {
+            assignmentPending.value = false
+        }
     })
+}
+async function assignBatch() {
+    if (!validAllocation.value) return
+    await submitAssignment({
+        version: batch.value.version,
+        allocations: allocationPlan.value.filter(entry => entry.count > 0)
+    }, '评测样本已分配。')
+}
+async function reassignItem() {
+    await submitAssignment({
+        item_id: item.value.id,
+        version: item.value.version,
+        reviewer: reassignTo.value,
+        reason: reassignReason.value
+    }, '样本已改派。')
 }
 async function createReview() {
     await action(async () => {
@@ -938,6 +960,8 @@ async function openRaw(id, position = 0) {
     batch.value = await request(`/api/v1/team-data/reviews/${id}`)
     index.value = Math.min(position, Math.max(0, batch.value.items.length - 1))
     if (previous !== id) {
+        assignmentMessage.value = ''
+        assignmentFailure.value = ''
         selectedReviewers.value = []
         assignmentCounts.value = {}
     }
@@ -972,6 +996,8 @@ function selectItem(n) {
 function leaveBatch() {
     if (!discard()) return
     batch.value = null
+    assignmentMessage.value = ''
+    assignmentFailure.value = ''
     refresh()
 }
 function decision() {
