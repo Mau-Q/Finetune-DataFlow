@@ -276,7 +276,7 @@
                         </div>
                         <div class="columns">
                             <section class="card">
-                                <h3>模型输入</h3>
+                                <h3>Input</h3>
                                 <template v-if="paperSource">
                                     <h4 class="model-field-label">论文标题</h4>
                                     <p class="paper-title">{{ paperSource.title }}</p>
@@ -310,21 +310,8 @@
                                         :sandbox="/\.pdf$/i.test(file.name) ? undefined : 'allow-same-origin'"
                                         class="context-frame" loading="lazy"></iframe>
                                 </template>
-                                <details :key="item.id" class="review-trace">
-                                    <summary>任务来源</summary>
-                                    <p v-for="source in item.sources" :key="source.task_id + ':' + source.artifact_id + ':' + source.row_index">
-                                        任务 {{ source.task_id }} · 产物 {{ source.artifact_id }} · 第 {{ Number(source.row_index) + 1 }} 条
-                                    </p>
-                                    <ul v-if="item.context?.length">
-                                        <li v-for="file in item.context" :key="file.id">
-                                            <a :href="reviewFileUrl(file)" target="_blank" rel="noopener">查看任务输入 {{ file.name }}</a>
-                                        </li>
-                                    </ul>
-                                    <small>修订 {{ item.revision.slice(0, 16) }}</small>
-                                </details>
                             </section>
                             <section class="card">
-                                <h3>生成内容</h3>
                                 <template v-if="item.row.messages"
                                     ><article v-for="(m, n) in item.row.messages" :key="n">
                                         <strong>{{ m.role }}</strong>
@@ -1257,14 +1244,10 @@ textarea {
     line-height: 1.45;
     overflow-wrap: anywhere;
 }
-.paper-evidence,
-.review-trace {
+.paper-evidence {
     border-top: 1px solid var(--team-border);
     margin-top: 14px;
     padding-top: 12px;
-}
-.review-trace {
-    overflow-wrap: anywhere;
 }
 .columns img {
     max-width: 100%;
