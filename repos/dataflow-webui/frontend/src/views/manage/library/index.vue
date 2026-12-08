@@ -182,7 +182,7 @@ export default {
     activated() { if (!this.loading && !this.busy) this.reload() },
     methods: {
         can(permission){return !this.isTeam || this.teamWorkspace?.project.value?.permissions?.includes(permission)},
-        teamOpen(tab,source){window.dispatchEvent(new CustomEvent('dataflow-team-open',{detail:{tab,source}}))},
+        teamOpen(tab,source){return this.$router.push({ name: tab, query: { source } })},
         progressLabel(id){const s=this.sourceProgress[id];if(!s)return '来源待确认';const labels=[];if(s.datasets.length)labels.push(`已生成 ${s.datasets.length} 个数据集`);if(s.active.length)labels.push(`生成中 ${s.active.length}`);if(s.pending.length)labels.push(`待收集 ${s.pending.length}`);if(s.releases.length)labels.push(`已发布 ${s.releases.length}`);if(s.zero_samples.length)labels.push('无有效样本');if(s.old_content.length)labels.push('旧内容结果');return labels.join(' · ')||'未生成'},
         async selectSource(index){if(index===this.sourceIndex)return;if(this.metadataDirty && !await confirmDiscard(this))return;this.sourceIndex=index},
         sampleEditingChanged(dirty){this.sampleDirty=dirty;if(!dirty && this.syncPending && !this.busy && !this.dialogVisible){this.syncPending=false;this.reload()}},

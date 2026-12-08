@@ -24,9 +24,18 @@ export function hasModule(project) {
         Object.keys(modules).some(path => canOpenModule(path, project))
 }
 
-export function hasWorkspace(project) {
-    return ['lineage.view', 'reviews.manage', 'reviews.participate', 'datasets.export', 'reviews.export']
-        .some(permission => project?.permissions?.includes(permission))
+export const workspacePages = {
+    reviews: { path: '/m/reviews', title: '人工评测', grants: ['reviews.manage', 'reviews.participate'] },
+    sources: { path: '/m/source-lineage', title: '来源与生成情况', grants: ['lineage.view'] },
+    exports: { path: '/m/data-exports', title: '数据导出', grants: ['datasets.export', 'reviews.export'] }
+}
+
+export function canOpenWorkspacePage(page, project) {
+    return workspacePages[page]?.grants.some(permission => project?.permissions?.includes(permission)) ?? false
+}
+
+export function visibleWorkspacePages(project) {
+    return Object.keys(workspacePages).filter(page => canOpenWorkspacePage(page, project))
 }
 
 export const teamManagementRoute = '/m/team-management'

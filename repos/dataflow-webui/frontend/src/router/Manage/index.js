@@ -1,11 +1,25 @@
 import tool from '../tools'
+import { workspacePages } from '@/components/manage/team/permissions'
 
 const AsyncLoad = tool.AsyncLoad
+const workspaceComponent = () => AsyncLoad(() => import('@/components/manage/team/TeamWorkspace.vue'))
 
 export default {
     path: '/m',
     component: () => AsyncLoad(() => import('@/views/manage/index.vue')),
     children: [
+        ...Object.entries(workspacePages).map(([name, page]) => ({
+            path: page.path.slice('/m/'.length),
+            name,
+            component: workspaceComponent,
+            meta: { title: page.title, workspacePage: name }
+        })),
+        {
+            path: 'reviews/:batchId',
+            name: 'review-batch',
+            component: workspaceComponent,
+            meta: { title: '评测工作台', workspacePage: 'reviews' }
+        },
         { path: 'training', component: () => AsyncLoad(() => import('@/views/manage/training/index.vue')), meta: { title: '模型训练' } },
         { path: 'multimodal', component: () => AsyncLoad(() => import('@/views/manage/multimodal/index.vue')), meta: { title: '图片 VQA' } },
         { path: 'generation', component: () => AsyncLoad(() => import('@/views/manage/generation/index.vue')), meta: { title: '文本生成' } },

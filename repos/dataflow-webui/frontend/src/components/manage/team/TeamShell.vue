@@ -30,17 +30,16 @@
         <main>
             <slot v-if="showSidebar" />
             <template v-else>
-                <nav v-if="hasWorkspace(project)" class="standalone-nav" aria-label="团队功能">
-                    <button :class="{ selected: !accountPage }" @click="openStandalone('/m/')">协作与人工评测</button>
+                <nav v-if="workspaceEntries.length" class="standalone-nav" aria-label="团队功能">
+                    <router-link v-for="entry in workspaceEntries" :key="entry" :to="{ name: entry }"
+                        :class="{ selected: !accountPage && activeWorkspacePage === entry }">{{ workspacePages[entry].title }}</router-link>
                     <button :class="{ selected: accountPage }" @click="openStandalone(teamManagementRoute)">
                         {{ canManageTeam(user, project) ? '成员与权限' : '我的账号' }}
                     </button>
                 </nav>
                 <TeamWorkspace
-                    v-if="hasWorkspace(project) && !accountPage"
-                    :user="user"
-                    :project="project"
-                    :selection="selection"
+                    v-if="workspaceEntries.length && !accountPage"
+                    :key="route.fullPath"
                 />
                 <template v-else>
                     <p v-if="!project" class="team-empty">暂无可用项目，请联系管理员分配项目权限。</p>
@@ -52,13 +51,13 @@
     </div>
 </template>
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, provide } from 'vue'
+import { ref, computed, onMounted, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { team, request } from './client'
 import { useTheme } from '@/stores/theme'
 import TeamWorkspace from './TeamWorkspace.vue'
 import TeamManagement from './TeamManagement.vue'
-import { canManageTeam, hasModule, hasWorkspace, teamManagementRoute } from './permissions'
+import { canManageTeam, hasModule, teamManagementRoute, visibleWorkspacePages, workspacePages } from './permissions'
 const route = useRoute()
 const router = useRouter()
 const theme = useTheme(),
@@ -69,25 +68,17 @@ const theme = useTheme(),
     name = ref(''),
     password = ref(''),
     error = ref(''),
-    busy = ref(false),
-    workspace = ref(false)
-const selection = ref(null)
-const canLeave=()=>window.dispatchEvent(new Event('dataflow-before-workspace-change',{cancelable:true}))
-function showWorkspace(value){if(value===workspace.value)return true;if(!canLeave())return false;workspace.value=value;return true}
-const onOpen = (e) => {
-    if(!canLeave())return
-    selection.value = e.detail
-    workspace.value = true
-}
-onMounted(() => window.addEventListener('dataflow-team-open', onOpen))
-onBeforeUnmount(() => window.removeEventListener('dataflow-team-open', onOpen))
+    busy = ref(false)
+const canLeave = () => window.dispatchEvent(new Event('dataflow-before-workspace-change', { cancelable: true }))
 const project = computed(() => user.value.projects.find((p) => p.id === user.value.project)),
     showSidebar = computed(() => user.value.admin || hasModule(project.value)),
     accountPage = computed(() => route.path.replace(/\/$/, '') === teamManagementRoute)
+const workspaceEntries = computed(() => visibleWorkspacePages(project.value))
+const activeWorkspacePage = computed(() => route.meta.workspacePage ?? workspaceEntries.value[0])
 function openStandalone(path) {
-    if (canLeave()) router.push(path)
+    router.push(path)
 }
-provide('teamWorkspace', { active: workspace, user, project, selection, show: showWorkspace, refresh: load, logout })
+provide('teamWorkspace', { user, project, refresh: load, logout })
 async function action(fn) {
     busy.value = true
     error.value = ''
@@ -188,7 +179,9 @@ onMounted(async () => {
     flex-direction: column;
 }
 .project-switch { padding: 6px 16px; }
-.standalone-nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 90px 0 24px; }
+.standalone-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 90px 0 24px; }
+.standalone-nav a { color: inherit; padding: 7px 12px; border-radius: 6px; text-decoration: none; }
+.standalone-nav a.selected { color: var(--team-accent); background: color-mix(in srgb, var(--team-accent) 10%, var(--team-panel)); }
 .team-standalone-logout { position: fixed; top: 12px; right: 18px; z-index: 10; }
 .team-shell > main {
     position: relative;

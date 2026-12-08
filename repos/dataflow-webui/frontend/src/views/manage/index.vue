@@ -34,7 +34,7 @@
                         :class="{
                             collapse: !isExpand,
                             'nav-group': x.item.type === 'header',
-                            'is-active': x.item.type !== 'header' && (teamWorkspace?.active.value ? x.item.key === 'team-workspace' : !systemPage && currentNav.key === x.item.key)
+                            'is-active': x.item.type !== 'header' && (!systemPage && currentNav.key === x.item.key)
                         }"
                         :title="x.valueTrigger(x.item.name)"
                     >
@@ -77,13 +77,11 @@
                 </button>
             </div>
             </aside>
-            <div v-if="teamWorkspace?.active.value" class="team-workspace-content">
-                <TeamWorkspace
-                    :user="teamWorkspace.user.value"
-                    :project="teamWorkspace.project.value"
-                    :selection="teamWorkspace.selection.value"
-                />
-            </div>
+            <router-view v-if="teamPage && routeAllowed" v-slot="{ Component }">
+                <div class="team-workspace-content">
+                    <component :is="Component" :key="$route.fullPath" />
+                </div>
+            </router-view>
             <router-view v-else-if="routeAllowed" v-slot="{ Component }">
                 <KeepAlive>
                     <component :is="Component" />
@@ -100,13 +98,11 @@ import { useAppConfig } from '@/stores/appConfig'
 import { useTheme } from '@/stores/theme'
 
 import logo from '@/assets/logo/logo.png'
-import TeamWorkspace from '@/components/manage/team/TeamWorkspace.vue'
 import { team } from '@/components/manage/team/client'
-import { canManageTeam, canOpenModule, hasWorkspace, teamManagementRoute } from '@/components/manage/team/permissions'
+import { canManageTeam, canOpenModule, canOpenWorkspacePage, teamManagementRoute, visibleWorkspacePages, workspacePages } from '@/components/manage/team/permissions'
 
 export default {
     name: 'ManageShell',
-    components: { TeamWorkspace },
     inject: { teamWorkspace: { default: null } },
     data() {
         return {
@@ -188,13 +184,18 @@ export default {
         teamNavLabel() {
             return canManageTeam(this.teamWorkspace?.user.value, this.teamWorkspace?.project.value) ? '成员与权限' : '我的账号'
         },
+        teamPage() {
+            return this.$route.meta.workspacePage
+        },
         systemPage() {
-            if (this.teamWorkspace?.active.value) return ''
             const path = this.$route.path.replace(/\/$/, '')
             if (path === teamManagementRoute) return 'members'
             return path === '/m/settings' ? 'settings' : ''
         },
         routeAllowed() {
+            if (this.teamPage) {
+                return Boolean(this.teamWorkspace) && canOpenWorkspacePage(this.teamPage, this.teamWorkspace.project.value)
+            }
             if (this.$route.path.replace(/\/$/, '') === teamManagementRoute) return Boolean(this.teamWorkspace)
             return !this.teamEnabled || canOpenModule(this.$route.path, this.teamWorkspace?.project.value)
         },
@@ -203,12 +204,18 @@ export default {
             const project = this.teamWorkspace?.project.value
             const items = this.navList.filter(item => item.type === 'header' || canOpenModule(item.route, project))
             const index = items.findIndex(item => item.key === 'resources-heading')
-            if (hasWorkspace(project)) items.splice(index, 0, {
-                key: 'team-workspace',
-                name: () => this.local('协作与人工评测'),
-                svg: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
-                workspace: true
-            })
+            const entries = visibleWorkspacePages(project).map(page => ({
+                key: page,
+                route: workspacePages[page].path,
+                workspacePage: page,
+                name: () => this.local(workspacePages[page].title),
+                svg: {
+                    reviews: 'M9 5h6m-6 4h6m-8 9H5V3h14v10m-8 3 3 3 6-7',
+                    sources: 'M5 5h5v5H5zm9 9h5v5h-5zM10 7h6v7M8 10v7h6',
+                    exports: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5'
+                }[page]
+            }))
+            items.splice(index, 0, ...entries)
             return items.filter((item, i) => item.type !== 'header' || (items[i + 1] && items[i + 1].type !== 'header'))
         },
         ...mapState(useAppConfig, ['local']),
@@ -218,37 +225,29 @@ export default {
         this.routeFormat()
     },
     methods: {
-        handleItemClick(item) {
-            if (item.workspace) {
-                if (!this.teamWorkspace.show(true)) this.routeFormat()
-                return
-            }
+        async handleItemClick(item) {
             if (!item.route) return
-            if (this.teamWorkspace && !this.teamWorkspace.show(false)) {
-                this.currentNav = this.navigationOptions.find(item => item.workspace)
-                return
-            }
-            // Navigation-view may emit selection while initializing. Keep canvas query state.
+            // Keep canvas query state if the selected navigation item is already open.
             if (item.route.replace(/\/$/, '') === this.$route.path.replace(/\/$/, '')) return
-            this.$Go(`${item.route}`)
+            await this.$router.push(item.route)
+            this.routeFormat()
         },
         routeFormat() {
             let path = this.$route.path
             for (let item of this.navigationOptions) {
                 if (!item.route || item.type === 'header') continue
                 let targetPath = item.route
-                if (path.replace(/\/$/, '') === targetPath.replace(/\/$/, '')) {
+                if ((item.workspacePage && item.workspacePage === this.teamPage) || path.replace(/\/$/, '') === targetPath.replace(/\/$/, '')) {
                     this.currentNav = item
                     break
                 }
             }
         },
         handleSettingClick() {
-            if (this.teamWorkspace && !this.teamWorkspace.show(false)) return
             this.$Go('/m/settings')
         },
         openTeamManagement() {
-            if (this.teamWorkspace.show(false)) this.$Go(teamManagementRoute)
+            this.$Go(teamManagementRoute)
         }
     }
 }

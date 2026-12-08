@@ -1,25 +1,17 @@
 <template>
-    <section class="workspace">
+    <section v-if="pageAllowed" ref="workspace" class="workspace">
         <header>
             <div>
                 <small>{{ project?.name || '系统管理' }}</small>
-                <h1>{{ tab === 'reviews' && !canManageReviews ? '我的评测任务' : titles[tab] }}</h1>
-                <p>{{ subtitles[tab] }}</p>
+                <h1>{{ pageTitle }}</h1>
             </div>
-            <button :disabled="busy || (tab === 'reviews' && reviewListLoading)" @click="refreshWorkspace">刷新</button>
+            <div class="header-actions">
+                <router-link v-if="batchId" :to="{ name: 'reviews' }" class="back-to-batches">← 批次列表</router-link>
+                <button :disabled="busy || reviewListLoading" @click="refreshWorkspace">刷新</button>
+            </div>
         </header>
-        <nav class="tabs">
-            <button
-                v-for="t in tabs"
-                :key="t"
-                :class="{ selected: tab === t }"
-                @click="changeTab(t)"
-            >
-                {{ titles[t] }}
-            </button>
-        </nav>
-        <p v-if="error && (tab !== 'reviews' || !batch)" role="alert" class="team-error feedback">{{ error }}</p>
-        <p v-if="notice && (tab !== 'reviews' || !batch)" role="status" class="feedback">{{ notice }}</p>
+        <p v-if="error && !batch" role="alert" class="team-error feedback">{{ error }}</p>
+        <p v-if="notice && !batch" role="status" class="feedback">{{ notice }}</p>
         <template v-if="tab === 'sources'">
             <div class="tools">
                 <label
@@ -116,7 +108,7 @@
             </div>
         </template>
         <template v-if="tab === 'reviews'">
-            <details v-if="canManageReviews" ref="reviewCreatePanel" class="card" :open="!!selection?.source" @toggle="loadReviewChoicesOnOpen">
+            <details v-if="!batchId && canManageReviews" ref="reviewCreatePanel" class="card" :open="!!selectedSource" @toggle="loadReviewChoicesOnOpen">
                 <summary>发起人工评测</summary>
                 <p v-if="reviewChoicesLoading" role="status">正在加载数据集与版本…</p>
                 <p v-if="reviewChoicesError" role="alert" class="team-error">
@@ -145,7 +137,7 @@
                     </div>
                 </form>
             </details>
-            <div v-if="!batch" class="table-wrap">
+            <div v-if="!batchId" class="table-wrap">
                 <table>
                     <thead>
                         <tr>
@@ -171,7 +163,7 @@
                                 {{ b.total_available }}
                             </td>
                             <td>{{ state(b.status) }}</td>
-                            <td><button :disabled="busy" @click="openBatch(b.id)">进入评测</button><button v-if="canManageReviews && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
+                            <td><button :disabled="busy" @click="router.push({ name: 'review-batch', params: { batchId: b.id } })">进入评测</button><button v-if="canManageReviews && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
                         </tr>
                     </tbody>
                 </table>
@@ -183,10 +175,9 @@
                     }}
                 </p>
             </div>
-            <template v-else
-                ><div class="tools">
-                    <button @click="leaveBatch">← 批次列表</button><strong>{{ batch.name }}</strong
-                    ><span>{{ batch.sampled ? '结论仅覆盖抽中样本' : '全量批次' }}</span
+            <template v-else-if="batch">
+                <div class="tools">
+                    <span>{{ batch.sampled ? '结论仅覆盖抽中样本' : '全量批次' }}</span
                     ><button v-if="canManageReviews && can('datasets.edit')" @click="derive">整理通过样本</button
                     ><button v-if="canManageReviews && batch.status !== 'closed'" @click="closeBatch">
                         关闭批次
@@ -292,7 +283,7 @@
                     </button>
                 </div>
                 <p v-if="assignedBatch && !showAllReviewItems && !reviewItems.length" class="empty">当前没有分配给你的样本。</p>
-                <div v-if="item" ref="reviewWorkbench" class="workbench">
+                <div v-if="item" class="workbench">
                     <aside>
                         <button
                             v-for="(i, n) in reviewItems"
@@ -446,8 +437,9 @@
                             </p>
                         </form>
                     </div>
-                </div></template
-            >
+                </div>
+            </template>
+            <p v-else-if="busy" class="empty" role="status">正在加载评测批次…</p>
         </template>
         <template v-if="tab === 'exports'"
             ><section class="card">
@@ -562,31 +554,30 @@
             </div></template
         >
     </section>
+    <p v-else class="workspace" role="alert">当前项目未授权访问此页面。</p>
 </template>
 <script setup>
 import {readWorkspaceState,writeWorkspaceState} from '@/hooks/dataflow/workspaceState'
-import { ref, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { canOpenWorkspacePage, visibleWorkspacePages, workspacePages } from './permissions'
 import { request } from './client'
 import ReviewMath from './ReviewMath.vue'
 import { dpoReviewContent, paperReviewSource, previewReviewFiles } from './reviewSource'
-const props = defineProps(['user', 'project', 'selection'])
-const teamWorkspace = inject('teamWorkspace', null)
+const { user, project } = inject('teamWorkspace')
+const route = useRoute()
 const router = useRouter()
-const can = permission => props.project?.permissions?.includes(permission) ?? false
-const canManageReviews = computed(() => can('reviews.manage')),
-    canReview = computed(() => can('reviews.participate'))
-const titles = {
-        sources: '来源与生成情况',
-        reviews: '人工评测',
-        exports: '数据导出'
-    },
-    subtitles = {
-        sources: '从原始输入追溯生成任务、样本和发布成果。',
-        reviews: '对照来源检查固定样本，保存评分、评语与修订。',
-        exports: '选择草稿或发布版本，检查格式并下载固定内容。'
-    },
-    formats = {
+const can = permission => project.value?.permissions?.includes(permission) ?? false
+const canManageReviews = computed(() => can('reviews.manage'))
+const canReview = computed(() => can('reviews.participate'))
+const tab = computed(() => route.meta.workspacePage ?? visibleWorkspacePages(project.value)[0])
+const pageAllowed = computed(() => canOpenWorkspacePage(tab.value, project.value))
+const batchId = computed(() => route.name === 'review-batch' ? route.params.batchId : '')
+const selectedSource = typeof route.query.source === 'string' ? route.query.source : ''
+const workspace = ref(null)
+const pageTitle = computed(() => batchId.value ? batch.value?.name || '评测工作台' :
+    tab.value === 'reviews' && !canManageReviews.value ? '我的评测任务' : workspacePages[tab.value]?.title)
+const formats = {
         jsonl: '原始 JSONL',
         alpaca: 'Alpaca',
         messages: '对话 JSONL',
@@ -602,20 +593,14 @@ const titles = {
         published: '有发布版本',
         unknown_source: '来源待确认'
     }
-const tabs = computed(() => [
-    ...(can('lineage.view') ? ['sources'] : []),
-    ...(canManageReviews.value || canReview.value ? ['reviews'] : []),
-    ...(can('datasets.export') || can('reviews.export') ? ['exports'] : [])
-])
 const exportFormats = computed(() => Object.fromEntries(Object.entries(formats).filter(([key]) =>
     can(key.startsWith('review_') ? 'reviews.export' : 'datasets.export'))))
-const tab = ref(tabs.value[0]),
-    busy = ref(false),
+const busy = ref(false),
     error = ref(''),
     notice = ref(''),
-    expanded = ref(''),
-    filter = ref(readWorkspaceState('source-filter', 'generated')),
-    offset = ref(readWorkspaceState('source-offset', 0)),
+    expanded = ref(tab.value === 'sources' ? selectedSource : ''),
+    filter = ref(expanded.value ? '' : readWorkspaceState('source-filter', 'generated')),
+    offset = ref(expanded.value ? 0 : readWorkspaceState('source-offset', 0)),
     sources = ref({ items: [], total: 0 }),
     drafts = ref([]),
     releases = ref([]),
@@ -644,7 +629,7 @@ const showAllReviewItems = ref(false)
 const reviewItems = computed(() => {
     const items = batch.value?.items ?? []
     if (!assignedBatch.value || (canManageReviews.value && showAllReviewItems.value)) return items
-    return items.filter(sample => sample.owner === props.user.id)
+    return items.filter(sample => sample.owner === user.value.id)
 })
 const allocationPlan = computed(() => {
     const staff = selectedReviewers.value
@@ -667,7 +652,6 @@ const reviewListLoading = ref(false)
 const reviewListLoaded = ref(false)
 const reviewListError = ref('')
 const reviewCreatePanel = ref(null)
-const reviewWorkbench = ref(null)
 const reviewConclusions = { pass: '通过', needs_changes: '需修改', reject: '拒绝' }
 const needsReviewReason = computed(() => conclusion.value !== '' && conclusion.value !== 'pass')
 const hasReviewTags = computed(() => Boolean(batch.value?.template.tags.length))
@@ -679,8 +663,8 @@ const canSubmitReview = computed(() => Boolean(conclusion.value) &&
 const reviewChoicesLoading = ref(false)
 const reviewChoicesReady = ref(false)
 const reviewChoicesError = ref('')
-const reviewForm = ref({ source: '', count: null, seed: '0', name: '' }),
-    exportForm = ref({ source: '', batch: '', format: 'package', data_format: 'jsonl' }),
+const reviewForm = ref({ source: tab.value === 'reviews' ? selectedSource : '', count: null, seed: '0', name: '' }),
+    exportForm = ref({ source: tab.value === 'exports' ? selectedSource : '', batch: '', format: 'package', data_format: 'jsonl' }),
     mapping = ref('{}'),
     referencesOnly = ref(false),
     preview = ref(null)
@@ -695,7 +679,7 @@ const choices = computed(() => [
     item = computed(() => reviewItems.value[index.value]),
     owned = computed(
         () =>
-            canReview.value && item.value?.owner === props.user.id &&
+            canReview.value && item.value?.owner === user.value.id &&
             item.value?.status === 'claimed' &&
             batch.value.status === 'in_progress'
     )
@@ -748,15 +732,14 @@ function itemState(sample) {
     if (sample.status === 'submitted') return result(sample.decision?.conclusion)
     if (assignedBatch.value) {
         if (!sample.owner) return '待分配'
-        if (sample.owner === props.user.id) return sample.skipped ? '稍后处理' : ''
+        if (sample.owner === user.value.id) return sample.skipped ? '稍后处理' : ''
         if (needsReassignment(sample.owner)) return '待改派'
         return sample.skipped ? '稍后处理' : reviewerName(sample.owner)
     }
-    if (sample.status === 'claimed') return sample.owner === props.user.id ? '我已领取' : '已被领取'
+    if (sample.status === 'claimed') return sample.owner === user.value.id ? '我已领取' : '已被领取'
     return sample.skipped ? '稍后处理' : '待领取'
 }
 async function openDraft(id) {
-    if (teamWorkspace && !teamWorkspace.show(false)) return
     await router.push(draftLocation(id))
 }
 async function action(fn) {
@@ -775,16 +758,10 @@ async function action(fn) {
 function discard() {
     return !dirty.value || window.confirm('有未保存的评测内容，是否放弃并离开？')
 }
-async function changeTab(t) {
-    if (!discard()) return
-    tab.value = t
-    batch.value = null
-    await refresh()
-}
 async function loadSources() {
     writeWorkspaceState('source-offset', offset.value)
     sources.value = await request(
-        `/api/v1/team-data/sources?offset=${offset.value}&limit=30${filter.value ? '&' + filter.value + '=true' : ''}${props.selection?.tab==='sources'&&props.selection.source?'&source='+encodeURIComponent(props.selection.source):''}`
+        `/api/v1/team-data/sources?offset=${offset.value}&limit=30${filter.value ? '&' + filter.value + '=true' : ''}${selectedSource ? '&source=' + encodeURIComponent(selectedSource) : ''}`
     )
 }
 async function loadSourceChoices() {
@@ -826,15 +803,16 @@ async function loadReviewBatches() {
     }
 }
 function refreshWorkspace() {
-    if (tab.value === 'reviews' && batch.value) {
+    if (batchId.value) {
         if (!discard()) return
-        return action(() => openRaw(batch.value.id))
+        return action(() => openRaw(batchId.value))
     }
     if (tab.value === 'reviews' && reviewCreatePanel.value?.open) loadReviewChoices()
     return refresh()
 }
 async function refresh() {
-    if (!tabs.value.includes(tab.value)) tab.value = tabs.value[0]
+    if (!pageAllowed.value) return
+    if (batchId.value) return action(() => openRaw(batchId.value))
     if (tab.value === 'reviews') return loadReviewBatches()
 
     await action(async () => {
@@ -854,7 +832,7 @@ async function loadAssignmentPeople() {
     assignmentPeopleReady.value = false
     assignmentPeopleError.value = ''
     try {
-        eligibleReviewers.value = await request(`/team/projects/${props.project.id}/reviewers`)
+        eligibleReviewers.value = await request(`/team/projects/${project.value.id}/reviewers`)
         assignmentPeopleReady.value = true
         selectedReviewers.value = selectedReviewers.value.filter(uid => eligibleReviewers.value.some(person => person.id === uid))
     } catch (cause) {
@@ -916,7 +894,7 @@ async function createReview() {
             assignment_mode: 'assigned',
             request_id: uuid()
         })
-        await openRaw(r.id)
+        await router.push({ name: 'review-batch', params: { batchId: r.id } })
     })
 }
 async function openRaw(id) {
@@ -933,13 +911,6 @@ async function openRaw(id) {
     }
     restoreSamplePosition(selectedId, position)
     if (canManageReviews.value && batch.value.assignment) loadAssignmentPeople()
-}
-async function openBatch(id) {
-    await action(() => openRaw(id))
-    if (!canManageReviews.value && batch.value?.id === id) {
-        await nextTick()
-        reviewWorkbench.value?.scrollIntoView({ block: 'start' })
-    }
 }
 function loadItem() {
     reassignTo.value = ''
@@ -965,13 +936,6 @@ function selectItem(n) {
     if (busy.value || !discard()) return
     index.value = n
     loadItem()
-}
-function leaveBatch() {
-    if (!discard()) return
-    batch.value = null
-    assignmentMessage.value = ''
-    assignmentFailure.value = ''
-    refresh()
 }
 function decision() {
     return {
@@ -1012,7 +976,7 @@ async function claimMany() {
 function advanceToPending() {
     const items = reviewItems.value
     const current = index.value
-    const eligible = (sample, n) => n !== current && sample.owner === props.user.id &&
+    const eligible = (sample, n) => n !== current && sample.owner === user.value.id &&
         sample.status === 'claimed' && !sample.skipped
     let next = items.findIndex((sample, n) => n > current && eligible(sample, n))
     if (next < 0) next = items.findIndex(eligible)
@@ -1104,32 +1068,27 @@ watch(
     },
     { deep: true }
 )
-watch(
-    () => props.selection,
-    (value) => {
-        if (value && tabs.value.includes(value.tab || 'reviews')) {
-            tab.value = value.tab || 'reviews'
-            if(value.tab==='sources'){expanded.value=value.source||'';if(value.source){filter.value='';offset.value=0}}
-            reviewForm.value.source = value.source || ''
-            exportForm.value.source = value.source || ''
-            refresh()
-        }
-    },
-    { immediate: true }
-)
 const beforeLeave = (e) => {
     if (dirty.value) {
         e.preventDefault()
         e.returnValue = ''
     }
 }
-const workspaceLeave=e=>{if(!discard())e.preventDefault()}
+const workspaceLeave = event => { if (!discard()) event.preventDefault() }
+let removeRouteGuard
 onMounted(() => {
-    window.addEventListener('dataflow-before-workspace-change',workspaceLeave)
+    window.addEventListener('dataflow-before-workspace-change', workspaceLeave)
     window.addEventListener('beforeunload', beforeLeave)
+    removeRouteGuard = router.beforeEach((to, from) => to.fullPath === from.fullPath || discard())
+    if (batchId.value) workspace.value?.scrollIntoView({ block: 'start' })
+    if (reviewCreatePanel.value?.open) loadReviewChoices()
     refresh()
 })
-onBeforeUnmount(() => {window.removeEventListener('beforeunload', beforeLeave);window.removeEventListener('dataflow-before-workspace-change',workspaceLeave)})
+onBeforeUnmount(() => {
+    removeRouteGuard?.()
+    window.removeEventListener('beforeunload', beforeLeave)
+    window.removeEventListener('dataflow-before-workspace-change', workspaceLeave)
+})
 </script>
 <style scoped>
 .workspace {
@@ -1162,15 +1121,16 @@ h3 {
     font-size: 14px;
     margin-bottom: 16px;
 }
-.tabs {
+.header-actions {
     display: flex;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
-    border-bottom: 1px solid var(--team-border);
-    padding-bottom: 12px;
-    margin-bottom: 24px;
 }
-.tabs button {
-    border-color: transparent;
+.back-to-batches {
+    padding: 7px 12px;
+    border: 1px solid var(--team-border);
+    border-radius: 6px;
 }
 .tools {
     display: flex;
