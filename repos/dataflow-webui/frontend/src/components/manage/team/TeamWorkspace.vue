@@ -320,7 +320,7 @@
                                     </article></template
                                 >
                                 <div v-else v-for="[k, v] in generatedFields" :key="k" class="field">
-                                    <strong v-if="k === 'instruction' || k === 'output'" class="generated-field-label">{{ k }}</strong>
+                                    <strong v-if="k === 'instruction' || k === 'output'" class="generated-field-label">{{ fieldLabel(k) }}</strong>
                                     <small v-else>{{ fieldLabel(k) }}</small>
                                     <ReviewMath v-if="typeof v === 'string'" :text="v" />
                                     <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
@@ -672,6 +672,8 @@ const formState = () =>
     result = (x) => ({ pass: '通过', needs_changes: '需修改', reject: '拒绝' })[x] || x,
     fieldLabel = (k) =>
         ({
+            instruction: "Instruction",
+            output: "Output",
             prompt: '问题',
             chosen: '优选回答',
             rejected: '较差回答'
