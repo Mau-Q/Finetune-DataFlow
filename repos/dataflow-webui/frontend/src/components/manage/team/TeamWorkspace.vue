@@ -298,14 +298,14 @@
                                 <template v-if="item.row.messages"
                                     ><article v-for="(m, n) in item.row.messages" :key="n">
                                         <strong>{{ m.role }}</strong>
-                                        <p class="preserve">{{ m.content }}</p>
+                                        <ReviewMath v-if="typeof m.content === 'string'" :text="m.content" />
+                                        <p v-else class="preserve">{{ m.content }}</p>
                                     </article></template
                                 >
                                 <div v-else v-for="(v, k) in item.row" :key="k" class="field">
                                     <small>{{ fieldLabel(k) }}</small>
-                                    <p class="preserve">
-                                        {{ typeof v === 'string' ? v : JSON.stringify(v, null, 2) }}
-                                    </p>
+                                    <ReviewMath v-if="typeof v === 'string'" :text="v" />
+                                    <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
                                 </div>
                             </section>
                         </div>
@@ -505,6 +505,7 @@ import {readWorkspaceState,writeWorkspaceState} from '@/hooks/dataflow/workspace
 import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from './client'
+import ReviewMath from './ReviewMath.vue'
 const props = defineProps(['user', 'project', 'selection'])
 const teamWorkspace = inject('teamWorkspace', null)
 const router = useRouter()
