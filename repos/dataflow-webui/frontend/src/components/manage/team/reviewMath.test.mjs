@@ -85,3 +85,27 @@ test('renders scripts and LaTeX in table cells while escaping other tags', () =>
     assert.match(parts[0].table, /<sup>†<\/sup>/)
     assert.match(parts[0].table, /&lt;b&gt;literal&lt;\/b&gt;/)
 })
+
+test('renders the untagged standalone selection equation from paper evidence', () => {
+    const equation = String.raw`\psi _ { k } = \mathop { \operatorname { a r g } \operatorname* { m a x } } _ { \psi \subseteq \mathcal { B } } \sum _ { b \in \psi } \pi _ { b } \quad \operatorname { s . t . } \quad | \psi | = m _ { k } ,`
+    const parts = reviewMathParts('Excerpt\n' + equation + '\nThe next paragraph.')
+    assert.equal(parts[0].text, 'Excerpt\n')
+    assert.match(parts[1].html, /katex-display/)
+    assert.match(parts[1].html, /∑/)
+    assert.equal(parts[2].text, '\nThe next paragraph.')
+})
+
+test('keeps prose and incomplete bare formulas as text', () => {
+    const prose = String.raw`A = a plain assignment.
+B = a prose mention of \psi
+\psi _ { k } = \unsupported{a}`
+    assert.deepEqual(reviewMathParts(prose), [{ text: prose }])
+})
+
+test('renders strong emphasis and inline math while preserving literal markup safely', () => {
+    const parts = reviewMathParts('See **1)** and **2)**, then **$x_i$ <b>literal</b>**.')
+    assert.equal(parts[1].html, '<strong>1)</strong>')
+    assert.equal(parts[3].html, '<strong>2)</strong>')
+    assert.match(parts[5].html, /^<strong>.*class="katex"/)
+    assert.match(parts[5].html, /&lt;b&gt;literal&lt;\/b&gt;/)
+})
