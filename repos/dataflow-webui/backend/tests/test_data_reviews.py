@@ -102,8 +102,13 @@ def test_delete_preserves_submitted_reviews_and_exports(setup):
     with pytest.raises(LibraryError) as reviewed:
         service.delete(batch['id'],'dev',['develop'],batch['version'])
     assert reviewed.value.status==409
-    assert service.detail(batch['id'],'dev',['develop'])['summary']['submitted']==1
-    submitted=service.detail(batch['id'],'dev',['develop'])['items'][0]
+    detail = service.detail(batch['id'], 'dev', ['develop'])
+    assert detail['summary']['submitted'] == 1
+    [listed] = service.list('r1', ['review'])
+    assert listed['summary'] == detail['summary']
+    assert 'items' not in listed
+    assert service.list('unassigned', ['review']) == []
+    submitted = detail['items'][0]
     service.action(batch['id'],submitted['id'],'reopen',{'version':submitted['version'],'reason':'重新核对'},'dev',['develop'])
     with pytest.raises(LibraryError):
         service.delete(batch['id'],'dev',['develop'],batch['version'])

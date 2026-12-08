@@ -6,7 +6,7 @@
                 <h1>{{ titles[tab] }}</h1>
                 <p>{{ subtitles[tab] }}</p>
             </div>
-            <button :disabled="busy" @click="refresh">刷新</button>
+            <button :disabled="busy || (tab === 'reviews' && reviewListLoading)" @click="refreshWorkspace">刷新</button>
         </header>
         <nav class="tabs">
             <button
@@ -116,8 +116,13 @@
             </div>
         </template>
         <template v-if="tab === 'reviews'">
-            <details v-if="canDevelop" class="card" :open="!!selection?.source">
+            <details v-if="canDevelop" ref="reviewCreatePanel" class="card" :open="!!selection?.source" @toggle="loadReviewChoicesOnOpen">
                 <summary>发起人工评测</summary>
+                <p v-if="reviewChoicesLoading" role="status">正在加载数据集与评测人员…</p>
+                <p v-if="reviewChoicesError" role="alert" class="team-error">
+                    {{ reviewChoicesError }}
+                    <button type="button" @click="loadReviewChoices">重试</button>
+                </p>
                 <form class="grid" @submit.prevent="createReview">
                     <label
                         >数据集或版本<select v-model="reviewForm.source" required>
@@ -142,7 +147,7 @@
                         <textarea v-model="templateJson" rows="7" />
                     </details>
                     <div class="wide">
-                        <button class="primary" :disabled="busy">创建固定批次</button>
+                        <button class="primary" :disabled="busy || !reviewChoicesReady">创建固定批次</button>
                     </div>
                 </form>
             </details>
@@ -174,11 +179,13 @@
                                 {{ b.total_available }}
                             </td>
                             <td>{{ state(b.status) }}</td>
-                            <td><button @click="openBatch(b.id)">进入评测</button><button v-if="canDevelop && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
+                            <td><button :disabled="busy" @click="openBatch(b.id)">进入评测</button><button v-if="canDevelop && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
                         </tr>
                     </tbody>
                 </table>
-                <p v-if="!batches.length" class="empty">
+                <p v-if="reviewListLoading" class="empty" role="status">正在加载评测批次…</p>
+                <p v-else-if="reviewListError" class="empty team-error" role="alert">批次加载失败。{{ reviewListError }}</p>
+                <p v-else-if="reviewListLoaded && !batches.length" class="empty">
                     暂无人工评测批次。{{
                         canDevelop ? '可在上方发起评测。' : '分配给你的批次会显示在这里。'
                     }}
@@ -593,6 +600,13 @@ const tab = ref(tabs.value[0]),
     baseline = ref(''),
     claimCount = ref(20)
 const eligibleReviewers=ref([]), selectedReviewers=ref([props.user.id])
+const reviewListLoading = ref(false)
+const reviewListLoaded = ref(false)
+const reviewListError = ref('')
+const reviewCreatePanel = ref(null)
+const reviewChoicesLoading = ref(false)
+const reviewChoicesReady = ref(false)
+const reviewChoicesError = ref('')
 const templateJson = ref(
         JSON.stringify(
             {
@@ -720,26 +734,63 @@ async function loadSources() {
         `/api/v1/team-data/sources?offset=${offset.value}&limit=30${filter.value ? '&' + filter.value + '=true' : ''}${props.selection?.tab==='sources'&&props.selection.source?'&source='+encodeURIComponent(props.selection.source):''}`
     )
 }
-async function loadChoices() {
-    if (tab.value === 'reviews') {
-        eligibleReviewers.value = await request(`/team/projects/${props.project.id}/reviewers`)
+async function loadSourceChoices() {
+    const nextDrafts = await request('/api/v1/library/drafts')
+    const nextReleases = await Promise.all(
+        nextDrafts.map(draft => request(`/api/v1/generation/drafts/${draft.id}/releases`))
+    )
+    drafts.value = nextDrafts
+    releases.value = nextReleases.flat()
+}
+async function loadReviewChoices() {
+    if (reviewChoicesLoading.value) return
+    reviewChoicesLoading.value = true
+    reviewChoicesReady.value = false
+    reviewChoicesError.value = ''
+    try {
+        const [reviewers] = await Promise.all([
+            request(`/team/projects/${props.project.id}/reviewers`),
+            loadSourceChoices()
+        ])
+        eligibleReviewers.value = reviewers
+        reviewChoicesReady.value = true
+    } catch (cause) {
+        reviewChoicesError.value = cause.message
+    } finally {
+        reviewChoicesLoading.value = false
     }
-    drafts.value = await request('/api/v1/library/drafts')
-    releases.value = (
-        await Promise.all(
-            drafts.value.map((d) => request(`/api/v1/generation/drafts/${d.id}/releases`))
-        )
-    ).flat()
+}
+function loadReviewChoicesOnOpen(event) {
+    if (event.currentTarget.open) loadReviewChoices()
+}
+async function loadReviewBatches() {
+    if (reviewListLoading.value) return
+    reviewListLoading.value = true
+    reviewListError.value = ''
+    try {
+        batches.value = await request('/api/v1/team-data/reviews')
+        reviewListLoaded.value = true
+    } catch (cause) {
+        reviewListError.value = cause.message
+    } finally {
+        reviewListLoading.value = false
+    }
+}
+function refreshWorkspace() {
+    if (tab.value === 'reviews' && reviewCreatePanel.value?.open) loadReviewChoices()
+    return refresh()
 }
 async function refresh() {
+    if (!tabs.value.includes(tab.value)) tab.value = tabs.value[0]
+    if (tab.value === 'reviews') return loadReviewBatches()
+
     await action(async () => {
-        if (!tabs.value.includes(tab.value)) tab.value = tabs.value[0]
-        if (tab.value === 'reviews' || (tab.value === 'exports' && (can('reviews.export') || canDevelop.value || canReview.value))) {
-            batches.value = await request('/api/v1/team-data/reviews')
-        }
         if (tab.value === 'sources') await loadSources()
-        if ((tab.value === 'reviews' && canDevelop.value) || (tab.value === 'exports' && can('datasets.export'))) await loadChoices()
         if (tab.value === 'exports') {
+            if (can('reviews.export') || canDevelop.value || canReview.value) {
+                batches.value = await request('/api/v1/team-data/reviews')
+            }
+            if (can('datasets.export')) await loadSourceChoices()
             if (!exportFormats.value[exportForm.value.format]) exportForm.value.format = Object.keys(exportFormats.value)[0]
             exports.value = await request('/api/v1/team-data/exports')
         }

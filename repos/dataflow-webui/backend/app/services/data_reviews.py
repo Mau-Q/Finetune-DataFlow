@@ -99,23 +99,39 @@ class DataReviews:
         return batch
 
     def list(self,actor,roles):
+        manager=bool(set(roles)&{'manage','develop'})
         with self.db.reading() as c:
             batches=[json.loads(r[0]) for r in c.execute('SELECT payload FROM review_batches ORDER BY rowid DESC')]
-            return [self.detail(b['id'],actor,roles,False) for b in batches if set(roles)&{'manage','develop'} or actor in b['reviewers']]
+            return [self._summarize_batch(c,b,include=False) for b in batches if manager or actor in b['reviewers']]
 
     def detail(self,bid,actor,roles,include=True):
         with self.db.reading() as c:
-            b=self._batch(c,bid,actor,roles)
-            items=[json.loads(r[0]) for r in c.execute('SELECT payload FROM review_items WHERE batch=? ORDER BY rowid',(bid,))]
-            submitted=[i for i in items if i['status']=='submitted']
-            summary={'total':len(items),'submitted':len(submitted),'pending':len(items)-len(submitted),'pass':sum(i['decision']['conclusion']=='pass' for i in submitted),'needs_changes':sum(i['decision']['conclusion']=='needs_changes' for i in submitted),'reject':sum(i['decision']['conclusion']=='reject' for i in submitted),'skipped':sum(i['skipped'] for i in items),'unjudgeable':sum(any(isinstance(v,dict) for v in i['decision']['scores'].values()) for i in submitted)}
-            summary['completion_rate']=len(submitted)/len(items) if items else None
-            summary['pass_rate']=summary['pass']/len(submitted) if submitted else None
-            summary['dimensions']={d['id']:{str(n):sum(i['decision']['scores'].get(d['id'])==n for i in submitted) for n in range(1,6)} for d in b['template']['dimensions']}
-            summary['tags']={tag:sum(tag in i['decision'].get('tags',[]) for i in submitted) for tag in b['template']['tags']}
-            result=dict(b,summary=summary)
-            if include:result['items']=items
-            return result
+            return self._summarize_batch(c,self._batch(c,bid,actor,roles),include)
+
+    @staticmethod
+    def _summarize_batch(c,batch,include):
+        if include:
+            rows=c.execute('SELECT payload FROM review_items WHERE batch=? ORDER BY rowid',(batch['id'],))
+        else:
+            # Keep large sample text, source snapshots and revision history inside SQLite.
+            rows=c.execute("""
+                SELECT json_object(
+                    'status', json_extract(payload, '$.status'),
+                    'skipped', json_extract(payload, '$.skipped'),
+                    'decision', json_extract(payload, '$.decision')
+                )
+                FROM review_items WHERE batch=?
+            """,(batch['id'],))
+        items=[json.loads(row[0]) for row in rows]
+        submitted=[i for i in items if i['status']=='submitted']
+        summary={'total':len(items),'submitted':len(submitted),'pending':len(items)-len(submitted),'pass':sum(i['decision']['conclusion']=='pass' for i in submitted),'needs_changes':sum(i['decision']['conclusion']=='needs_changes' for i in submitted),'reject':sum(i['decision']['conclusion']=='reject' for i in submitted),'skipped':sum(i['skipped'] for i in items),'unjudgeable':sum(any(isinstance(v,dict) for v in i['decision']['scores'].values()) for i in submitted)}
+        summary['completion_rate']=len(submitted)/len(items) if items else None
+        summary['pass_rate']=summary['pass']/len(submitted) if submitted else None
+        summary['dimensions']={d['id']:{str(n):sum(i['decision']['scores'].get(d['id'])==n for i in submitted) for n in range(1,6)} for d in batch['template']['dimensions']}
+        summary['tags']={tag:sum(tag in i['decision'].get('tags',[]) for i in submitted) for tag in batch['template']['tags']}
+        result=dict(batch,summary=summary)
+        if include:result['items']=items
+        return result
 
     def _validate_decision(self,batch,body):
         scores=body.get('scores',{});conclusion=body.get('conclusion');comment=body.get('comment','');tags=body.get('tags',[])
