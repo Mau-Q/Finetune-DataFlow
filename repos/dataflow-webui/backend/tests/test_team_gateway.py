@@ -389,7 +389,7 @@ def test_development_keeps_native_local_paths_and_csrf(tmp_path):
         client.headers['X-CSRF-Token'] = 'wrong'
         assert client.post('/api/v1/library/inputs/choose-local').status_code == 403
 
-def test_dispatch_permission_is_separate_and_checks_active_project_members(tmp_path):
+def test_review_management_combines_creation_and_assignment(tmp_path):
     workers = FakeWorkers()
     app = create_gateway(tmp_path/'state', workers, secure=False)
     store = app.state.store
@@ -398,10 +398,18 @@ def test_dispatch_permission_is_separate_and_checks_active_project_members(tmp_p
         admin = login(owner)
         def account(name, grants):
             return store.create_user(admin, name, PASS, [{'project':'default','permissions':grants}])['user_id']
-        account('dispatcher', ['reviews.assign'])
+        manager = account('dispatcher', ['reviews.manage'])
         target = account('reviewer', ['reviews.participate'])
         inactive = account('inactive', ['reviews.participate'])
-        account('manager', ['reviews.manage'])
+        with store.tx() as c:
+            c.execute('UPDATE members SET roles=? WHERE user=?', ('reviews.assign', manager))
+            c.execute('INSERT INTO permission_templates (id,name,permissions) VALUES(?,?,?)',
+                      ('legacy-dispatch', '旧分配模板', '["reviews.assign","reviews.manage"]'))
+        catalog = owner.get('/team/permissions').json()
+        assert 'reviews.assign' not in catalog['groups']['协作与人工测评']
+        assert catalog['templates']['旧分配模板'] == ['reviews.manage']
+        memberships = owner.get('/team/projects/default/members').json()
+        assert next(m for m in memberships if m['user'] == manager)['permissions'] == ['reviews.manage']
         store.disable(admin, inactive, False)
         assert login(dispatcher, 'dispatcher')['admin'] == 0
         login(reviewer, 'reviewer')
@@ -409,7 +417,9 @@ def test_dispatch_permission_is_separate_and_checks_active_project_members(tmp_p
         base='/api/v1/team-data/reviews'
         plan={'version':1,'allocations':[{'reviewer':target,'count':1}]}
         assert dispatcher.get(base).status_code == 200
-        assert dispatcher.post(base, json={'assignment_mode':'assigned'}).status_code == 403
+        assert dispatcher.get('/api/v1/library/drafts').status_code == 200
+        assert dispatcher.post(base, json={'assignment_mode':'assigned'}).status_code == 200
+        assert reviewer.post(base, json={'assignment_mode':'assigned'}).status_code == 403
         assert reviewer.post(base+'/b/assign', json=plan).status_code == 403
         assert dispatcher.post(base+'/b/assign', json=plan).status_code == 200
         assert dispatcher.post(base+'/b/assign', json={

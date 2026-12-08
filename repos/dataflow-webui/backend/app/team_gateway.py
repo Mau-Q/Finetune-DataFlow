@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from app.services.data_library import LibraryError
 from app.services.team_store import TeamStore, digest, password_hash, verify
-from app.services.team_permissions import GROUPS, LEGACY, effective, required_permissions
+from app.services.team_permissions import GROUPS, LEGACY, canonical_grants, effective, required_permissions
 from app.services.project_workers import Workers
 from app.services.development_access import require_local
 
@@ -321,7 +321,7 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
     @app.get('/team/projects/{pid}/reviewers')
     def eligible_reviewers(pid:str,request:Request):
         user=actor(request);project=store.access(user['id'],pid)
-        if not {'reviews.manage','reviews.assign'} & project['permissions']:raise LibraryError('需要管理或分配评测任务权限',403)
+        if 'reviews.manage' not in project['permissions']:raise LibraryError('需要管理评测批次与分配任务权限',403)
         with store.tx() as c:
             return [{'id':r['id'],'name':r['name']} for r in c.execute('SELECT u.id,u.name,m.roles FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND u.enabled=1',(pid,)) if 'reviews.participate' in effective(r['roles'].split(','))]
 
@@ -332,7 +332,7 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
             members=[]
             for row in c.execute('SELECT m.user,u.name,m.roles,m.version FROM members m JOIN users u ON u.id=m.user WHERE project=?',(pid,)):
                 stored=set(filter(None,row['roles'].split(',')))
-                grants=effective(stored) if stored & LEGACY else stored
+                grants=effective(stored) if stored & LEGACY else canonical_grants(stored)
                 members.append({'user':row['user'],'name':row['name'],'version':row['version'],
                                 'permissions':sorted(grants),'effective_permissions':sorted(effective(grants))})
             return members
@@ -453,7 +453,7 @@ def create_gateway(state=None, workers=None, secure=None, local_mode=None):
             worker_roles.append('develop')
         if 'reviews.participate' in permissions:
             worker_roles.append('review')
-        worker_roles.extend(sorted(permissions & {'datasets.export','reviews.export','reviews.assign'}))
+        worker_roles.extend(sorted(permissions & {'datasets.export','reviews.export'}))
         headers.update({'x-team-user':user['id'],'x-team-roles':','.join(worker_roles)})
         # Serialize gateway writes per project; workers retain their own file/DB locks.
         async with app.state.write_locks.setdefault(pid,asyncio.Lock()):

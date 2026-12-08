@@ -8,7 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from app.services.data_library import LibraryError
-from app.services.team_permissions import ALL, LEGACY, TEMPLATES, effective
+from app.services.team_permissions import ALL, LEGACY, TEMPLATES, canonical_grants, effective
 
 
 LEGACY_LOCAL_USER = "local-development"
@@ -197,14 +197,17 @@ class TeamStore:
 
     @staticmethod
     def validate_permissions(permissions):
-        if not isinstance(permissions, list) or any(not isinstance(p, str) or p not in ALL for p in permissions):
+        if not isinstance(permissions, list) or any(not isinstance(p, str) for p in permissions):
             raise LibraryError('项目权限无效')
-        return set(permissions)
+        grants = canonical_grants(permissions)
+        if not grants <= ALL:
+            raise LibraryError('项目权限无效')
+        return grants
 
     def permission_templates(self):
         with self.tx() as c:
             return [
-                dict(row, permissions=json.loads(row['permissions']))
+                dict(row, permissions=sorted(canonical_grants(json.loads(row['permissions']))))
                 for row in c.execute('SELECT * FROM permission_templates ORDER BY rowid')
             ]
 

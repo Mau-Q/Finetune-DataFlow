@@ -3,7 +3,7 @@
         <header>
             <div>
                 <small>{{ project?.name || '系统管理' }}</small>
-                <h1>{{ tab === 'reviews' && !canDevelop && !canAssign ? '我的评测任务' : titles[tab] }}</h1>
+                <h1>{{ tab === 'reviews' && !canManageReviews ? '我的评测任务' : titles[tab] }}</h1>
                 <p>{{ subtitles[tab] }}</p>
             </div>
             <button :disabled="busy || (tab === 'reviews' && reviewListLoading)" @click="refreshWorkspace">刷新</button>
@@ -116,7 +116,7 @@
             </div>
         </template>
         <template v-if="tab === 'reviews'">
-            <details v-if="canDevelop" ref="reviewCreatePanel" class="card" :open="!!selection?.source" @toggle="loadReviewChoicesOnOpen">
+            <details v-if="canManageReviews" ref="reviewCreatePanel" class="card" :open="!!selection?.source" @toggle="loadReviewChoicesOnOpen">
                 <summary>发起人工评测</summary>
                 <p v-if="reviewChoicesLoading" role="status">正在加载数据集与版本…</p>
                 <p v-if="reviewChoicesError" role="alert" class="team-error">
@@ -177,7 +177,7 @@
                                 {{ b.total_available }}
                             </td>
                             <td>{{ state(b.status) }}</td>
-                            <td><button :disabled="busy" @click="openBatch(b.id)">进入评测</button><button v-if="canDevelop && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
+                            <td><button :disabled="busy" @click="openBatch(b.id)">进入评测</button><button v-if="canManageReviews && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
                         </tr>
                     </tbody>
                 </table>
@@ -185,7 +185,7 @@
                 <p v-else-if="reviewListError" class="empty team-error" role="alert">批次加载失败。{{ reviewListError }}</p>
                 <p v-else-if="reviewListLoaded && !batches.length" class="empty">
                     暂无人工评测批次。{{
-                        canDevelop ? '可在上方发起评测。' : '分配给你的批次会显示在这里。'
+                        canManageReviews ? '可在上方发起评测。' : '分配给你的批次会显示在这里。'
                     }}
                 </p>
             </div>
@@ -193,8 +193,8 @@
                 ><div class="tools">
                     <button @click="leaveBatch">← 批次列表</button><strong>{{ batch.name }}</strong
                     ><span>{{ batch.sampled ? '结论仅覆盖抽中样本' : '全量批次' }}</span
-                    ><button v-if="canDevelop && can('datasets.edit')" @click="derive">整理通过样本</button
-                    ><button v-if="canDevelop && batch.status !== 'closed'" @click="closeBatch">
+                    ><button v-if="canManageReviews && can('datasets.edit')" @click="derive">整理通过样本</button
+                    ><button v-if="canManageReviews && batch.status !== 'closed'" @click="closeBatch">
                         关闭批次
                     </button>
                 </div>
@@ -221,20 +221,25 @@
                         ><span>通过 / 已提交</span>
                     </div>
                 </div>
-                <section v-if="assignedBatch && batch.assignment" class="card assignment-panel">
-                    <h3>任务分配</h3>
-                    <p v-if="assignmentPending" role="status">正在保存评测分配…</p>
-                    <p v-if="assignmentMessage" role="status" class="feedback">{{ assignmentMessage }}</p>
-                    <p v-if="assignmentFailure" role="alert" class="team-error feedback">{{ assignmentFailure }}</p>
-                    <p>待分配 {{ batch.assignment.unassigned }} 条</p>
+                <section v-if="canManageReviews && batch.assignment" class="card assignment-panel">
+                    <h3>评测进度</h3>
+                    <p>
+                        {{ batch.assignment.progress.length }} 位评测员 ·
+                        已提交 {{ batch.summary.submitted }} / {{ batch.summary.total }} 条
+                        （{{ completionPercent(batch.summary.submitted, batch.summary.total) }}） ·
+                        {{ assignedBatch ? '待分配' : '待领取' }} {{ batch.assignment.unassigned }} 条
+                    </p>
                     <table v-if="batch.assignment.progress.length">
-                        <thead><tr><th>评测员</th><th>已分配</th><th>已提交</th><th>剩余</th></tr></thead>
+                        <thead>
+                            <tr><th scope="col">评测员</th><th scope="col">{{ assignedBatch ? '已分配' : '已领取' }}</th><th scope="col">已提交</th><th scope="col">待提交</th><th scope="col">完成率</th></tr>
+                        </thead>
                         <tbody>
                             <tr v-for="member in batch.assignment.progress" :key="member.reviewer">
-                                <td>{{ member.name }} <small v-if="needsReassignment(member.reviewer) && member.assigned > member.submitted">待改派</small></td>
+                                <td>{{ reviewerName(member.reviewer) }} <small v-if="assignedBatch && needsReassignment(member.reviewer) && member.assigned > member.submitted">待改派</small></td>
                                 <td>{{ member.assigned }}</td>
                                 <td>{{ member.submitted }}</td>
                                 <td>{{ member.assigned - member.submitted }}</td>
+                                <td>{{ completionPercent(member.submitted, member.assigned) }}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -242,7 +247,11 @@
                         {{ assignmentPeopleError }}
                         <button type="button" @click="loadAssignmentPeople()">重试</button>
                     </p>
-                    <form v-if="canAssign && batch.status === 'in_progress' && batch.assignment.unassigned" class="grid" @submit.prevent="assignBatch">
+                    <p v-if="assignmentPending" role="status">正在保存评测分配…</p>
+                    <p v-if="assignmentMessage" role="status" class="feedback">{{ assignmentMessage }}</p>
+                    <p v-if="assignmentFailure" role="alert" class="team-error feedback">{{ assignmentFailure }}</p>
+                    <form v-if="assignedBatch && batch.status === 'in_progress' && batch.assignment.unassigned" class="grid" @submit.prevent="assignBatch">
+                        <h4 class="wide">任务分配</h4>
                         <label>评测员
                             <select v-model="selectedReviewers" multiple required aria-label="分配评测员">
                                 <option v-for="person in eligibleReviewers" :key="person.id" :value="person.id">{{ person.name }}</option>
@@ -305,20 +314,20 @@
                             >
                                 释放</button
                             ><button
-                                v-if="!assignedBatch && canDevelop && !owned && item.status === 'claimed' && batch.status === 'in_progress'"
+                                v-if="!assignedBatch && canManageReviews && !owned && item.status === 'claimed' && batch.status === 'in_progress'"
                                 :disabled="busy"
                                 @click="releaseClaim"
                             >
                                 释放领取
                             </button
                             ><button
-                                v-if="canDevelop && item.status === 'submitted'"
+                                v-if="canManageReviews && item.status === 'submitted'"
                                 @click="reopen"
                             >
                                 重开
                             </button>
                         </div>
-                        <details v-if="canAssign && assignedBatch && item.status === 'claimed' && batch.status === 'in_progress'"
+                        <details v-if="canManageReviews && assignedBatch && item.status === 'claimed' && batch.status === 'in_progress'"
                             :key="item.id" class="card reassign-panel">
                             <summary>改派此条样本</summary>
                             <p v-if="Object.keys(item.saved || {}).length">原评测员已保存草稿，改派后将归档草稿，新评测员从空白表单开始。</p>
@@ -594,8 +603,7 @@ const props = defineProps(['user', 'project', 'selection'])
 const teamWorkspace = inject('teamWorkspace', null)
 const router = useRouter()
 const can = permission => props.project?.permissions?.includes(permission) ?? false
-const canDevelop = computed(() => can('reviews.manage')),
-    canAssign = computed(() => can('reviews.assign')),
+const canManageReviews = computed(() => can('reviews.manage')),
     canReview = computed(() => can('reviews.participate'))
 const titles = {
         sources: '来源与生成情况',
@@ -625,7 +633,7 @@ const titles = {
     }
 const tabs = computed(() => [
     ...(can('lineage.view') ? ['sources'] : []),
-    ...(canDevelop.value || canAssign.value || canReview.value ? ['reviews'] : []),
+    ...(canManageReviews.value || canReview.value ? ['reviews'] : []),
     ...(can('datasets.export') || can('reviews.export') ? ['exports'] : [])
 ])
 const exportFormats = computed(() => Object.fromEntries(Object.entries(formats).filter(([key]) =>
@@ -878,7 +886,7 @@ async function refresh() {
     await action(async () => {
         if (tab.value === 'sources') await loadSources()
         if (tab.value === 'exports') {
-            if (can('reviews.export') || canDevelop.value || canReview.value) {
+            if (can('reviews.export') || canManageReviews.value || canReview.value) {
                 batches.value = await request('/api/v1/team-data/reviews')
             }
             if (can('datasets.export')) await loadSourceChoices()
@@ -888,7 +896,7 @@ async function refresh() {
     })
 }
 async function loadAssignmentPeople() {
-    if (!canAssign.value && !canDevelop.value) return
+    if (!canManageReviews.value) return
     assignmentPeopleReady.value = false
     assignmentPeopleError.value = ''
     try {
@@ -898,6 +906,9 @@ async function loadAssignmentPeople() {
     } catch (cause) {
         assignmentPeopleError.value = cause.message
     }
+}
+function completionPercent(submitted, total) {
+    return total ? Math.round(submitted / total * 100) + '%' : '—'
 }
 function reviewerName(uid) {
     return eligibleReviewers.value.find(person => person.id === uid)?.name ??
@@ -966,7 +977,7 @@ async function openRaw(id, position = 0) {
         assignmentCounts.value = {}
     }
     loadItem()
-    if (assignedBatch.value && batch.value.assignment) loadAssignmentPeople()
+    if (canManageReviews.value && batch.value.assignment) loadAssignmentPeople()
 }
 async function openBatch(id) {
     await action(() => openRaw(id))

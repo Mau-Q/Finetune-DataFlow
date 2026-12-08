@@ -110,7 +110,7 @@ class DataReviews:
     @staticmethod
     def _review_scope(batch,actor,roles):
         assigned=batch.get('assignment_mode')=='assigned'
-        if set(roles)&{'manage','develop'} or (assigned and 'reviews.assign' in roles):
+        if set(roles)&{'manage','develop'}:
             return 'all'
         if actor in batch['reviewers']:
             if not assigned:
@@ -127,7 +127,10 @@ class DataReviews:
                 scope=self._review_scope(batch,actor,roles)
                 if scope is None:
                     continue
-                review=self._summarize_batch(c,batch,include=False,owner=actor if scope=='mine' else None)
+                review=self._summarize_batch(
+                    c,batch,include=False,owner=actor if scope=='mine' else None,
+                    include_progress=batch.get('assignment_mode')=='assigned' and bool(set(roles)&{'manage','develop'}),
+                )
                 if scope=='all' or review['summary']['total']:
                     result.append(review)
             return result
@@ -136,13 +139,16 @@ class DataReviews:
         with self.db.reading() as c:
             batch=self._batch(c,bid,actor,roles)
             mine=self._review_scope(batch,actor,roles)=='mine'
-            result=self._summarize_batch(c,batch,include,owner=actor if mine else None)
+            result=self._summarize_batch(
+                c,batch,include,owner=actor if mine else None,
+                include_progress=bool(set(roles)&{'manage','develop'}),
+            )
             if mine and not result['summary']['total']:
                 raise LibraryError('评测批次不存在',404)
             return result
 
     @staticmethod
-    def _summarize_batch(c,batch,include,owner=None):
+    def _summarize_batch(c,batch,include,owner=None,include_progress=False):
         where=' FROM review_items WHERE batch=?'
         args=[batch['id']]
         if owner is not None:
@@ -166,20 +172,20 @@ class DataReviews:
         summary['dimensions']={d['id']:{str(n):sum(i['decision']['scores'].get(d['id'])==n for i in submitted) for n in range(1,6)} for d in batch['template']['dimensions']}
         summary['tags']={tag:sum(tag in i['decision'].get('tags',[]) for i in submitted) for tag in batch['template']['tags']}
         result=dict(batch,summary=summary)
-        if batch.get('assignment_mode')=='assigned':
-            if owner is not None:
-                result.update(count=summary['total'],total_available=summary['total'],reviewers=[owner])
-                result.pop('assignee_names',None)
-            else:
-                progress={}
-                for item in items:
-                    uid=item.get('owner')
-                    if not uid:
-                        continue
-                    stats=progress.setdefault(uid,{'reviewer':uid,'name':batch.get('assignee_names',{}).get(uid,uid),'assigned':0,'submitted':0})
-                    stats['assigned']+=1
-                    stats['submitted']+=item['status']=='submitted'
-                result['assignment']={'unassigned':summary['total']-sum(p['assigned'] for p in progress.values()),'progress':list(progress.values())}
+        if owner is not None:
+            result.update(count=summary['total'],total_available=summary['total'],reviewers=[owner])
+            result.pop('assignee_names',None)
+        if include_progress:
+            progress={}
+            names=batch.get('assignee_names',{})
+            for item in items:
+                uid=item.get('owner')
+                if not uid:
+                    continue
+                stats=progress.setdefault(uid,{'reviewer':uid,'name':names.get(uid,uid),'assigned':0,'submitted':0})
+                stats['assigned']+=1
+                stats['submitted']+=item['status']=='submitted'
+            result['assignment']={'unassigned':summary['total']-sum(p['assigned'] for p in progress.values()),'progress':list(progress.values())}
         if include:result['items']=[DataReviews._participant_item(item) for item in items] if owner is not None else items
         return result
 
@@ -207,8 +213,8 @@ class DataReviews:
         return {'scores':scores,'conclusion':conclusion,'comment':comment,'tags':tags}
 
     def assign(self,bid,plan,actor,roles):
-        if not set(roles)&{'manage','reviews.assign'}:
-            raise LibraryError('需要分配评测任务权限',403)
+        if not set(roles)&{'manage','develop'}:
+            raise LibraryError('需要管理评测批次与分配任务权限',403)
         # Assignments only change SQLite rows, so they can commit while an
         # online backup is compressing dataset files. Schedule a fresh snapshot.
         with self.db.transaction() as c:

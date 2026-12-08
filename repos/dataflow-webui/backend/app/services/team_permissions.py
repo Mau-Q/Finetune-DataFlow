@@ -4,7 +4,7 @@ GROUPS = {
     '模型训练': {'training.view': '查看', 'training.edit': '配置训练计划', 'training.run': '发起', 'training.stop': '停止', 'training.host': '管理训练环境', 'training.transfer': '导入或下载训练包'},
     '原始数据集': {'sources.view': '查看', 'sources.import': '导入', 'sources.edit': '编辑', 'sources.delete': '删除'},
     '生成数据集': {'datasets.view': '查看', 'datasets.edit': '编辑', 'datasets.publish': '发布', 'datasets.export': '导出'},
-    '协作与人工测评': {'lineage.view': '查看来源与生成情况', 'reviews.participate': '参与评测', 'reviews.manage': '管理评测批次', 'reviews.assign': '分配评测任务', 'reviews.export': '导出评测明细'},
+    '协作与人工测评': {'lineage.view': '查看来源与生成情况', 'reviews.participate': '参与评测', 'reviews.manage': '管理评测批次与分配任务', 'reviews.export': '导出评测明细'},
     'Prompt 模板': {'prompts.view': '查看', 'prompts.edit': '编辑'},
     'JSON Schema': {'schemas.view': '查看', 'schemas.edit': '编辑'},
     '模型服务': {'models.view': '查看', 'models.call': '测试调用', 'models.manage': '管理服务'},
@@ -17,12 +17,21 @@ TEMPLATES = {
     '只读': ['workflow.view', 'sources.view', 'datasets.view', 'visualization.view'],
     '数据开发': ['workflow.edit', 'workflow.run', 'sources.import', 'datasets.edit', 'prompts.edit', 'schemas.edit', 'models.view', 'lineage.view', 'reviews.manage'],
 }
-MANAGEMENT = {'reviews.assign', 'training.host', 'models.manage', 'models.call', 'project.audit'}
+MANAGEMENT = {'training.host', 'models.manage', 'models.call', 'project.audit'}
 LEGACY = {'manage', 'develop', 'review'}
 
 
+def canonical_grants(grants):
+    grants = set(grants)
+    if 'reviews.assign' in grants:
+        grants.remove('reviews.assign')
+        grants.add('reviews.manage')
+    return grants
+
+
 def effective(grants):
-    result = set(grants) & ALL
+    grants = canonical_grants(grants)
+    result = grants & ALL
     if 'manage' in grants or 'develop' in grants:
         result.update(ALL - {'reviews.participate'})
         if 'manage' not in grants:
@@ -50,10 +59,8 @@ def required_permissions(route, method):
             return {'datasets.export', 'reviews.export'}
         if resource.startswith('reviews'):
             if read:
-                grants = {'reviews.manage', 'reviews.participate', 'reviews.assign'}
+                grants = {'reviews.manage', 'reviews.participate'}
                 return grants | {'reviews.export'} if resource == 'reviews' else grants
-            if resource == 'reviews/{bid}/assign':
-                return {'reviews.assign'}
             if resource == 'reviews/{bid}/claim':
                 return {'reviews.participate'}
             if resource.endswith('/{operation}'):

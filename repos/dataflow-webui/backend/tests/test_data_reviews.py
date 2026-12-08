@@ -164,22 +164,23 @@ def test_assigned_batch_scopes_access_and_preserves_drafts_on_reassignment(setup
     batch = service.create(dict(body, request_id='assigned', assignment_mode='assigned', reviewers=[]), 'dev')
     bid = batch['id']
     manager = ['develop']
-    dispatcher = ['reviews.assign']
     reviewer = ['review']
     plan = {'version': 1, 'allocations': [{'reviewer': 'r1', 'count': 1}, {'reviewer': 'r2', 'count': 1}]}
-    assert service.detail(bid, 'dispatch', dispatcher)['assignment']['unassigned'] == 2
+    assert service.detail(bid, 'dev', manager)['assignment']['unassigned'] == 2
     with pytest.raises(LibraryError) as denied:
-        service.assign(bid, plan, 'dev', manager)
+        service.assign(bid, plan, 'r1', reviewer)
     assert denied.value.status == 403
     with pytest.raises(LibraryError) as overallocated:
-        service.assign(bid, dict(plan, allocations=[{'reviewer': 'r1', 'count': 3}]), 'dispatch', dispatcher)
+        service.assign(bid, dict(plan, allocations=[{'reviewer': 'r1', 'count': 3}]), 'dev', manager)
     assert overallocated.value.status == 409
-    assert service.assign(bid, plan, 'dispatch', dispatcher) == {'assigned': 2}
+    assert service.assign(bid, plan, 'dev', manager) == {'assigned': 2}
     with pytest.raises(LibraryError) as repeated:
-        service.assign(bid, plan, 'dispatch', dispatcher)
+        service.assign(bid, plan, 'dev', manager)
     assert repeated.value.status == 409
 
-    [first] = service.detail(bid, 'r1', reviewer)['items']
+    r1_view = service.detail(bid, 'r1', reviewer)
+    assert 'assignment' not in r1_view
+    [first] = r1_view['items']
     [second] = service.detail(bid, 'r2', reviewer)['items']
     assert first['id'] != second['id']
     with pytest.raises(LibraryError) as denied:
@@ -192,21 +193,27 @@ def test_assigned_batch_scopes_access_and_preserves_drafts_on_reassignment(setup
     }, 'r1', reviewer)
     service.assign(bid, {
         'version': saved['version'], 'item_id': first['id'], 'reviewer': 'r2', 'reason': '换班'
-    }, 'dispatch', dispatcher)
+    }, 'dev', manager)
     assert all(row['id'] != bid for row in service.list('r1', reviewer))
     with pytest.raises(LibraryError):
         service.detail(bid, 'r1', reviewer)
 
     moved = service.detail(bid, 'r2', reviewer)['items'][0]
     assert moved['saved'] == {} and 'saved' not in moved['history'][-1]
-    admin_view = service.detail(bid, 'dispatch', dispatcher)
+    admin_view = service.detail(bid, 'dev', manager)
     assert admin_view['items'][0]['history'][-1]['saved']['comment'] == 'previous evaluator draft'
     assert admin_view['assignment']['progress'][0]['assigned'] == 2
     submitted=service.action(bid, moved['id'], 'submit', decision(moved), 'r2', reviewer)
+    progress=service.detail(bid, 'dev', manager)
+    assert progress['summary']['submitted'] == 1
+    assert progress['summary']['completion_rate'] == 0.5
+    assert progress['assignment']['progress'] == [
+        {'reviewer': 'r2', 'name': 'r2', 'assigned': 2, 'submitted': 1}
+    ]
     with pytest.raises(LibraryError):
         service.assign(bid, {
             'version': submitted['version'], 'item_id': moved['id'], 'reviewer': 'r1', 'reason': '换班'
-        }, 'dispatch', dispatcher)
+        }, 'dev', manager)
 
 def test_assignment_commits_while_dataset_backup_holds_the_file_lock(setup):
     from app.services.dataset_persistence import dataset_lock
@@ -217,6 +224,17 @@ def test_assignment_commits_while_dataset_backup_holds_the_file_lock(setup):
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         with dataset_lock(lib.root.parent):
-            result = executor.submit(service.assign, batch['id'], plan, 'dispatch', ['reviews.assign'])
+            result = executor.submit(service.assign, batch['id'], plan, 'dev', ['develop'])
             assert result.result(timeout=3) == {'assigned': 2}
     assert service.detail(batch['id'], 'r1', ['review'])['summary']['total'] == 2
+
+
+def test_legacy_claim_batch_progress_is_visible_to_manager(setup):
+    _, service, _, batch = setup
+    service.claim_many(batch['id'], 1, 'r1', ['review'])
+    result = service.detail(batch['id'], 'dev', ['develop'])
+    assert result['assignment'] == {
+        'unassigned': 1,
+        'progress': [{'reviewer': 'r1', 'name': 'r1', 'assigned': 1, 'submitted': 0}],
+    }
+    assert 'assignment' not in service.detail(batch['id'], 'r1', ['review'])
