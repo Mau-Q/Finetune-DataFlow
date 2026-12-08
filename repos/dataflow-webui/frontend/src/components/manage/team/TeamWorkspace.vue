@@ -147,28 +147,60 @@
                     <p v-if="assignmentPending" role="status">正在保存评测分配…</p>
                     <p v-if="assignmentMessage" role="status" class="feedback">{{ assignmentMessage }}</p>
                     <p v-if="assignmentFailure" role="alert" class="team-error feedback">{{ assignmentFailure }}</p>
-                    <form v-if="assignedBatch && batch.status === 'in_progress' && batch.assignment.unassigned" class="grid" @submit.prevent="assignBatch">
-                        <h4 class="wide">任务分配</h4>
-                        <label>评测员
-                            <select v-model="selectedReviewers" multiple required aria-label="分配评测员">
-                                <option v-for="person in eligibleReviewers" :key="person.id" :value="person.id">{{ person.name }}</option>
-                            </select>
-                        </label>
-                        <label>分配方式
-                            <select v-model="assignmentMode">
-                                <option value="average">平均分配剩余样本</option>
-                                <option value="manual">按人设定数量</option>
-                            </select>
-                        </label>
-                        <div v-if="assignmentMode === 'manual' && selectedReviewers.length" class="wide grid">
-                            <label v-for="uid in selectedReviewers" :key="uid">{{ reviewerName(uid) }}的样本数
-                                <input v-model.number="assignmentCounts[uid]" type="number" min="1" :max="batch.assignment.unassigned" required />
-                            </label>
+                    <form v-if="assignedBatch && batch.status === 'in_progress' && batch.assignment.unassigned"
+                        class="assignment-form" @submit.prevent="assignBatch">
+                        <div class="assignment-heading">
+                            <h4>任务分配</h4>
+                            <fieldset class="assignment-modes" :disabled="busy">
+                                <legend class="assignment-sr-only">分配方式</legend>
+                                <label v-for="(label, mode) in assignmentModes" :key="mode"
+                                    :class="{ 'is-selected': assignmentMode === mode }">
+                                    <input v-model="assignmentMode" type="radio" name="assignment-mode" :value="mode" />
+                                    {{ label }}
+                                </label>
+                            </fieldset>
                         </div>
-                        <div v-if="allocationPlan.length" class="wide">
-                            <small>分配预览：{{ allocationPlan.map(entry => reviewerName(entry.reviewer) + ' ' + entry.count + ' 条').join('，') }}</small>
-                        </div>
-                        <div class="wide">
+                        <fieldset class="assignment-reviewers" :disabled="busy || !assignmentPeopleReady">
+                            <legend class="assignment-sr-only">评测员</legend>
+                            <div class="assignment-heading">
+                                <div class="assignment-selection">
+                                    <strong>评测员</strong>
+                                    <small aria-live="polite">已选 {{ selectedReviewers.length }} 位</small>
+                                </div>
+                                <div v-if="eligibleReviewers.length" class="assignment-selection">
+                                    <button type="button"
+                                        :disabled="selectedReviewers.length === eligibleReviewers.length"
+                                        @click="selectedReviewers = eligibleReviewers.map(person => person.id)">全选</button>
+                                    <button type="button" :disabled="!selectedReviewers.length" @click="selectedReviewers = []">清空</button>
+                                </div>
+                            </div>
+                            <p v-if="!assignmentPeopleReady && !assignmentPeopleError" role="status">正在加载评测员…</p>
+                            <p v-else-if="assignmentPeopleReady && !eligibleReviewers.length">当前项目暂无可分配的评测员。</p>
+                            <div v-else-if="assignmentPeopleReady" class="reviewer-grid">
+                                <div v-for="person in eligibleReviewers" :key="person.id" class="reviewer-option"
+                                    :class="{ 'is-selected': allocationCountsByReviewer.has(person.id) }">
+                                    <label>
+                                        <input v-model="selectedReviewers" type="checkbox" :value="person.id" />
+                                        <span>{{ person.name }}</span>
+                                    </label>
+                                    <template v-if="allocationCountsByReviewer.has(person.id)">
+                                        <small v-if="assignmentMode === 'average'" class="reviewer-count">
+                                            {{ allocationCountsByReviewer.get(person.id) }} 条
+                                        </small>
+                                        <input v-else v-model.number="assignmentCounts[person.id]" class="reviewer-quantity"
+                                            type="number" min="1" :max="batch.assignment.unassigned" required
+                                            :aria-label="person.name + '的样本数'" placeholder="条数" />
+                                    </template>
+                                </div>
+                            </div>
+                        </fieldset>
+                        <div class="assignment-footer">
+                            <small v-if="allocatedSampleCount > batch.assignment.unassigned" class="team-error" role="alert">
+                                超出待分配数量 {{ allocatedSampleCount - batch.assignment.unassigned }} 条
+                            </small>
+                            <small v-else aria-live="polite">
+                                本次分配 {{ allocatedSampleCount }} / {{ batch.assignment.unassigned }} 条
+                            </small>
                             <button class="primary" :disabled="busy || !validAllocation">{{ assignmentPending ? '正在分配…' : '确认分配' }}</button>
                         </div>
                     </form>
@@ -513,6 +545,7 @@ const assignmentPeopleError = ref('')
 const assignmentPending = ref(false)
 const assignmentMessage = ref('')
 const assignmentFailure = ref('')
+const assignmentModes = { average: '平均分配', manual: '手动分配' }
 const assignmentMode = ref('average')
 const assignmentCounts = ref({})
 const reassignTo = ref('')
@@ -535,12 +568,15 @@ const allocationPlan = computed(() => {
             : assignmentCounts.value[reviewer] ?? 0
     }))
 })
-const validAllocation = computed(() => {
-    const plan = allocationPlan.value
-    const count = plan.reduce((total, entry) => total + entry.count, 0)
-    return assignmentPeopleReady.value && count > 0 && count <= (batch.value?.assignment?.unassigned ?? 0) &&
-        plan.every(entry => Number.isInteger(entry.count) && (assignmentMode.value === 'average' || entry.count > 0))
-})
+const allocationCountsByReviewer = computed(() =>
+    new Map(allocationPlan.value.map(({ reviewer, count }) => [reviewer, count])))
+const allocatedSampleCount = computed(() => allocationPlan.value.reduce(
+    (total, { count }) => total + (typeof count === 'number' ? count : 0), 0))
+const validAllocation = computed(() =>
+    assignmentPeopleReady.value && allocatedSampleCount.value > 0 &&
+    allocatedSampleCount.value <= (batch.value?.assignment?.unassigned ?? 0) &&
+    allocationPlan.value.every(entry => Number.isInteger(entry.count) &&
+        (assignmentMode.value === 'average' || entry.count > 0)))
 const deletingBatchId = ref('')
 const reviewListLoading = ref(false)
 const reviewListLoaded = ref(false)
@@ -1176,6 +1212,117 @@ textarea {
     font-size: 12px;
     color: var(--team-muted);
 }
+.assignment-form {
+    display: grid;
+    gap: 14px;
+    margin-top: 18px;
+}
+.assignment-form fieldset {
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+}
+.assignment-heading,
+.assignment-selection,
+.assignment-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+}
+.assignment-selection button {
+    padding: 3px 9px;
+}
+.assignment-modes {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.assignment-modes label {
+    position: relative;
+    display: inline-flex;
+    padding: 4px 10px;
+    margin: 0;
+    border: 1px solid var(--team-border);
+    border-radius: 6px;
+    cursor: pointer;
+}
+.assignment-sr-only,
+.assignment-modes input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+}
+.assignment-modes label:focus-within,
+.reviewer-option:focus-within {
+    outline: 2px solid var(--team-accent);
+    outline-offset: 2px;
+}
+.reviewer-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 8px;
+    max-height: 285px;
+    overflow: auto;
+    padding: 3px;
+    margin-top: 8px;
+}
+.reviewer-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 42px;
+    padding: 0 9px;
+    border: 1px solid var(--team-border);
+    border-radius: 7px;
+}
+.reviewer-option label {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px 0;
+    margin: 0;
+    cursor: pointer;
+}
+.reviewer-option label span {
+    overflow-wrap: anywhere;
+}
+.reviewer-option input[type='checkbox'] {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    accent-color: var(--team-accent);
+}
+.assignment-modes .is-selected,
+.reviewer-option.is-selected {
+    border-color: var(--team-accent);
+    background: color-mix(in srgb, var(--team-accent) 8%, var(--team-panel));
+}
+.reviewer-count {
+    color: var(--team-accent);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.reviewer-quantity {
+    flex: 0 0 72px;
+    width: 72px;
+    padding: 4px 6px;
+}
+.assignment-footer {
+    border-top: 1px solid var(--team-border);
+    padding-top: 12px;
+}
 .progress-summary {
     color: var(--team-muted);
     margin-inline-start: 12px;
@@ -1352,6 +1499,6 @@ button:disabled {
 }
 </style>
 
-<style scoped>.context-frame{width:100%;height:280px;border:1px solid var(--team-border);border-radius:6px;background:white;margin:10px 0}select[multiple]{min-height:90px}</style>
+<style scoped>.context-frame{width:100%;height:280px;border:1px solid var(--team-border);border-radius:6px;background:white;margin:10px 0}</style>
 
 <style scoped>.table-wrap table{min-width:760px}.table-wrap th,.table-wrap td button{white-space:nowrap}</style>
