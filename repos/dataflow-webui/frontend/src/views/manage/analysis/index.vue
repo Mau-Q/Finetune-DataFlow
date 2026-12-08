@@ -48,17 +48,19 @@
                             <!-- Status Pie -->
                             <div class="chart-block">
                                 <p class="chart-title">{{ local('Task Status Distribution') }}</p>
-                                <div class="chart-container" style="height: 220px;">
+                                <div v-if="hasStatusData" class="chart-container" style="height: 220px;">
                                     <canvas ref="pieCanvas"></canvas>
                                 </div>
+                                <div v-else class="chart-empty">暂无任务状态数据</div>
                             </div>
 
                             <!-- Executor Type Bar -->
                             <div class="chart-block">
                                 <p class="chart-title">{{ local('Executor Type') }}</p>
-                                <div class="chart-container" style="height: 220px;">
+                                <div v-if="hasExecutorData" class="chart-container" style="height: 220px;">
                                     <canvas ref="barCanvas"></canvas>
                                 </div>
+                                <div v-else class="chart-empty">暂无执行类型数据</div>
                             </div>
                         </div>
 
@@ -274,6 +276,14 @@ export default {
         ...mapState(useAppConfig, ['local']),
         ...mapState(useTheme, ['theme', 'gradient']),
         avgExecutionTime() { return averageDuration(this.executions) },
+        hasStatusData() {
+            return ['completed', 'running', 'failed', 'cancelled', 'queued']
+                .some(status => Number(this.stats[status] || 0) > 0)
+        },
+        hasExecutorData() {
+            return Object.values(this.stats.by_executor_type || {})
+                .some(value => Number(value || 0) > 0)
+        },
         successRate() { return terminalSuccessRate(this.stats) },
         failureCount() {
             return this.stats.failed || 0
@@ -313,7 +323,10 @@ export default {
         },
         activeTab() {
             this.$nextTick(() => {
-                if (this.activeTab === 'performance') {
+                if (this.activeTab === 'execution') {
+                    this.renderPie()
+                    this.renderBar()
+                } else if (this.activeTab === 'performance') {
                     this.renderTimeline()
                 }
             })
@@ -856,6 +869,15 @@ export default {
         .chart-container {
             position: relative;
             width: 100%;
+        }
+
+        .chart-empty {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 220px;
+            color: rgba(130, 137, 150, 1);
+            font-size: 13px;
         }
     }
 
