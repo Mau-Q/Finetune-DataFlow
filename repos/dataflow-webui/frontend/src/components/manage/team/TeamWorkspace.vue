@@ -277,6 +277,10 @@
                         <div class="columns">
                             <section class="card">
                                 <h3>Input</h3>
+                                <template v-if="dpoContent?.question">
+                                    <h4 class="model-field-label">问题</h4>
+                                    <ReviewMath class="dpo-question" :text="dpoContent.question" />
+                                </template>
                                 <template v-if="paperSource">
                                     <h4 class="model-field-label">论文标题</h4>
                                     <p class="paper-title">{{ paperSource.title }}</p>
@@ -291,6 +295,7 @@
                                         <ReviewMath :text="evidence.text" />
                                     </details>
                                 </template>
+                                <ReviewMath v-else-if="dpoContent" :text="dpoContent.prompt" />
                                 <template v-else-if="item.row.input !== undefined">
                                     <ReviewMath v-if="typeof item.row.input === 'string'" :text="item.row.input" />
                                     <p v-else class="preserve">{{ JSON.stringify(item.row.input, null, 2) }}</p>
@@ -312,7 +317,7 @@
                                 </template>
                             </section>
                             <section class="card">
-                                <template v-if="item.row.messages"
+                                <template v-if="item.row.messages && !dpoContent"
                                     ><article v-for="(m, n) in item.row.messages" :key="n">
                                         <strong>{{ m.role }}</strong>
                                         <ReviewMath v-if="typeof m.content === 'string'" :text="m.content" />
@@ -320,7 +325,8 @@
                                     </article></template
                                 >
                                 <div v-else v-for="[k, v] in generatedFields" :key="k" class="field">
-                                    <strong v-if="k === 'instruction' || k === 'output'" class="generated-field-label">{{ fieldLabel(k) }}</strong>
+                                    <strong v-if="k === 'instruction' || k === 'output' || (dpoContent && (k === 'chosen' || k === 'rejected'))"
+                                        class="generated-field-label">{{ fieldLabel(k) }}</strong>
                                     <small v-else>{{ fieldLabel(k) }}</small>
                                     <ReviewMath v-if="typeof v === 'string'" :text="v" />
                                     <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
@@ -524,7 +530,7 @@ import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from './client'
 import ReviewMath from './ReviewMath.vue'
-import { paperReviewSource, previewReviewFiles } from './reviewSource'
+import { dpoReviewContent, paperReviewSource, previewReviewFiles } from './reviewSource'
 const props = defineProps(['user', 'project', 'selection'])
 const teamWorkspace = inject('teamWorkspace', null)
 const router = useRouter()
@@ -629,8 +635,10 @@ const choices = computed(() => [
             item.value?.status === 'claimed' &&
             batch.value.status === 'in_progress'
     )
-const paperSource = computed(() => paperReviewSource(item.value?.row?.input))
-const generatedFields = computed(() => Object.entries(item.value?.row ?? {}).filter(([key]) => key !== 'input'))
+const dpoContent = computed(() => dpoReviewContent(batch.value?.training_type, item.value?.row))
+const paperSource = computed(() => dpoContent.value ? dpoContent.value.paper : paperReviewSource(item.value?.row?.input))
+const generatedFields = computed(() => dpoContent.value?.fields ??
+    Object.entries(item.value?.row ?? {}).filter(([key]) => key !== 'input'))
 const previewFiles = computed(() => previewReviewFiles(item.value?.context, paperSource.value))
 function reviewFileUrl(file) {
     return `/api/v1/team-data/reviews/${batch.value.id}/items/${item.value.id}/context/${file.id}`
@@ -671,6 +679,7 @@ const formState = () =>
         })[x] || x,
     result = (x) => ({ pass: '通过', needs_changes: '需修改', reject: '拒绝' })[x] || x,
     fieldLabel = (k) =>
+        (dpoContent.value && { chosen: 'Chosen', rejected: 'Rejected' }[k]) ||
         ({
             instruction: "Instruction",
             output: "Output",
@@ -1236,6 +1245,9 @@ textarea {
     color: var(--team-muted);
     font-size: 13px;
     font-weight: 500;
+}
+.dpo-question {
+    margin-bottom: 18px;
 }
 .model-field-label.evidence-label {
     margin-top: 18px;

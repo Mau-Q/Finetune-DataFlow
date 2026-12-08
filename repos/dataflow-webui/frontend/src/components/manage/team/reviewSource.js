@@ -25,6 +25,34 @@ export function paperReviewSource(input) {
     return { title, evidence }
 }
 
+const questionMarker = /^[ \t]*问题[：:][ \t]*/gm
+const dpoFields = ['prompt', 'chosen', 'rejected']
+
+export function dpoReviewContent(trainingType, row) {
+    if (trainingType && trainingType !== 'dpo') return null
+    if (!row || !dpoFields.every(key => typeof row[key] === 'string' && row[key].trim())) return null
+
+    const prompt = row.prompt
+    const answers = [['chosen', row.chosen], ['rejected', row.rejected]]
+    const extras = Object.entries(row).filter(([key]) => !dpoFields.includes(key))
+    const content = { prompt, fields: [...answers, ...extras] }
+
+    const heading = paperHeading.exec(prompt)
+    const evidence = evidenceHeading.exec(prompt)
+    if (!heading || !evidence || evidence.index <= heading.index) return content
+    const preface = prompt.slice(0, heading.index).trim()
+    if (preface && !/^依据以下材料[：:]$/.test(preface)) return content
+
+    const questions = [...prompt.matchAll(questionMarker)].filter(match => match.index > evidence.index)
+    if (questions.length !== 1) return content
+    const [marker] = questions
+    const question = prompt.slice(marker.index + marker[0].length).trim()
+    const paper = paperReviewSource(prompt.slice(heading.index, marker.index))
+    if (!question || !paper || [...question.matchAll(evidenceMarker)].length) return content
+
+    return { ...content, paper, question }
+}
+
 export function previewReviewFiles(context, paper) {
     return paper ? [] : (context ?? []).filter(file => !/\.(?:json|jsonl|ndjson)$/i.test(file.name))
 }
