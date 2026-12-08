@@ -12,101 +12,6 @@
         </header>
         <p v-if="error && !batch" role="alert" class="team-error feedback">{{ error }}</p>
         <p v-if="notice && !batch" role="status" class="feedback">{{ notice }}</p>
-        <template v-if="tab === 'sources'">
-            <div class="tools">
-                <label
-                    >生成情况<select v-model="filter" @change="writeWorkspaceState('source-filter', filter); offset = 0; loadSources()">
-                        <option value="">全部来源</option>
-                        <option v-for="(name, k) in filters" :key="k" :value="k">{{ name }}</option>
-                    </select></label
-                ><span>{{ sources.total }} 个来源</span>
-            </div>
-            <div class="table-wrap">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>原始数据集</th>
-                            <th>生成情况</th>
-                            <th>内容身份</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <template v-for="s in sources.items" :key="s.id"
-                            ><tr>
-                                <td>
-                                    <strong>{{ s.name }}</strong>
-                                </td>
-                                <td>
-                                    <span v-if="s.datasets.length" class="badge good"
-                                        >已生成 {{ s.datasets.length }} 个数据集</span
-                                    ><span v-if="s.active.length" class="badge"
-                                        >生成中 {{ s.active.length }} 个任务</span
-                                    ><span v-if="s.pending.length" class="badge warn"
-                                        >待收集 {{ s.pending.length }} 个任务</span
-                                    ><span v-if="s.releases.length" class="badge good"
-                                        >已发布 {{ s.releases.length }} 个版本</span
-                                    ><span
-                                        v-if="!s.generated && !s.active.length && !s.pending.length"
-                                        >未生成</span
-                                    ><small v-if="s.zero_samples.length">已完成，无有效样本</small>
-                                </td>
-                                <td>
-                                    <span v-if="s.old_content.length" class="badge warn"
-                                        >结果基于旧内容</span
-                                    ><small v-if="s.unknown_source.length">来源待确认</small>
-                                </td>
-                                <td>
-                                    <button @click="expanded = expanded === s.id ? '' : s.id">
-                                        关联详情
-                                    </button>
-                                </td>
-                            </tr>
-                            <tr v-if="expanded === s.id">
-                                <td colspan="4" class="detail">
-                                    <p>输入覆盖率：未知。产物条数不代表输入覆盖率。</p>
-                                    <p v-for="d in s.datasets" :key="d.id">
-                                        <a :href="draftUrl(d.id)" @click.prevent="openDraft(d.id)">{{ d.name }}</a> · 本来源
-                                        {{ d.source_sample_count }} 条 / 集合
-                                        {{ d.total_sample_count }} 条
-                                        {{ d.archived ? '（已归档）' : '' }}
-                                    </p>
-                                    <p v-for="t in s.tasks" :key="t.task_id">
-                                        任务 {{ t.task_id }} · {{ t.status }} ·
-                                        {{ t.input_identity ? '输入已固定' : '来源待确认' }}
-                                    </p>
-                                    <p v-for="r in s.releases" :key="r.id">
-                                        发布 {{ r.id }} · 本来源 {{ r.source_sample_count }} 条
-                                    </p>
-                                </td>
-                            </tr></template
-                        >
-                    </tbody>
-                </table>
-            </div>
-            <div class="pager">
-                <button
-                    :disabled="offset === 0"
-                    @click="
-                        offset = Math.max(0, offset - 30);
-                        loadSources()
-                    "
-                >
-                    上一页</button
-                ><span
-                    >{{ offset + 1 }}–{{ Math.min(offset + 30, sources.total) }} /
-                    {{ sources.total }}</span
-                ><button
-                    :disabled="offset + 30 >= sources.total"
-                    @click="
-                        offset += 30;
-                        loadSources()
-                    "
-                >
-                    下一页
-                </button>
-            </div>
-        </template>
         <template v-if="tab === 'reviews'">
             <details v-if="!batchId && canManageReviews" ref="reviewCreatePanel" class="card" :open="!!selectedSource" @toggle="loadReviewChoicesOnOpen">
                 <summary>发起人工评测</summary>
@@ -557,7 +462,6 @@
     <p v-else class="workspace" role="alert">当前项目未授权访问此页面。</p>
 </template>
 <script setup>
-import {readWorkspaceState,writeWorkspaceState} from '@/hooks/dataflow/workspaceState'
 import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { canOpenWorkspacePage, visibleWorkspacePages, workspacePages } from './permissions'
@@ -585,23 +489,12 @@ const formats = {
         package: '数据与媒体 ZIP（图文推荐）',
         review_csv: '评测明细 CSV',
         review_jsonl: '评测明细 JSONL'
-    },
-    filters = {
-        generated: '有生成成果',
-        active: '有活动任务',
-        pending: '有待收集结果',
-        published: '有发布版本',
-        unknown_source: '来源待确认'
-    }
+}
 const exportFormats = computed(() => Object.fromEntries(Object.entries(formats).filter(([key]) =>
     can(key.startsWith('review_') ? 'reviews.export' : 'datasets.export'))))
 const busy = ref(false),
     error = ref(''),
     notice = ref(''),
-    expanded = ref(tab.value === 'sources' ? selectedSource : ''),
-    filter = ref(expanded.value ? '' : readWorkspaceState('source-filter', 'generated')),
-    offset = ref(expanded.value ? 0 : readWorkspaceState('source-offset', 0)),
-    sources = ref({ items: [], total: 0 }),
     drafts = ref([]),
     releases = ref([]),
     batches = ref([]),
@@ -725,9 +618,7 @@ const formState = () => JSON.stringify([conclusion.value, comment.value, tags.va
             prompt: '问题',
             chosen: '优选回答',
             rejected: '较差回答'
-        })[k] || k,
-    draftLocation = (id) => ({ path: '/m/training-datasets', query: { dataset: id } }),
-    draftUrl = (id) => router.resolve(draftLocation(id)).href
+        })[k] || k
 function itemState(sample) {
     if (sample.status === 'submitted') return result(sample.decision?.conclusion)
     if (assignedBatch.value) {
@@ -738,9 +629,6 @@ function itemState(sample) {
     }
     if (sample.status === 'claimed') return sample.owner === user.value.id ? '我已领取' : '已被领取'
     return sample.skipped ? '稍后处理' : '待领取'
-}
-async function openDraft(id) {
-    await router.push(draftLocation(id))
 }
 async function action(fn) {
     if (busy.value) return
@@ -757,12 +645,6 @@ async function action(fn) {
 }
 function discard() {
     return !dirty.value || window.confirm('有未保存的评测内容，是否放弃并离开？')
-}
-async function loadSources() {
-    writeWorkspaceState('source-offset', offset.value)
-    sources.value = await request(
-        `/api/v1/team-data/sources?offset=${offset.value}&limit=30${filter.value ? '&' + filter.value + '=true' : ''}${selectedSource ? '&source=' + encodeURIComponent(selectedSource) : ''}`
-    )
 }
 async function loadSourceChoices() {
     const nextDrafts = await request('/api/v1/library/drafts')
@@ -816,7 +698,6 @@ async function refresh() {
     if (tab.value === 'reviews') return loadReviewBatches()
 
     await action(async () => {
-        if (tab.value === 'sources') await loadSources()
         if (tab.value === 'exports') {
             if (can('reviews.export') || canManageReviews.value || canReview.value) {
                 batches.value = await request('/api/v1/team-data/reviews')
@@ -1200,19 +1081,9 @@ a:hover {
     color: #5263bd;
     margin: 2px 5px 2px 0;
 }
-.good {
-    color: #267159;
-    background: #eaf6f0;
-}
 .warn {
     color: #966526;
     background: #fff4df;
-}
-.detail {
-    background: color-mix(in srgb, var(--team-border) 12%, transparent);
-}
-.detail p {
-    margin: 8px 0;
 }
 .grid,
 .columns {

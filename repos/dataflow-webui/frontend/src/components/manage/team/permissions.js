@@ -15,6 +15,7 @@ const modules = {
 export function canOpenModule(path, project) {
     const route = path.replace(/\/$/, '')
     if (route === '/m/settings') return true
+    if (route === '/m/materials' && project?.permissions?.includes('lineage.view')) return true
     const permission = modules[route]
     return Boolean(permission && project?.permissions?.includes(permission))
 }
@@ -26,7 +27,6 @@ export function hasModule(project) {
 
 export const workspacePages = {
     reviews: { path: '/m/reviews', title: '人工评测', grants: ['reviews.manage', 'reviews.participate'] },
-    sources: { path: '/m/source-lineage', title: '来源与生成情况', grants: ['lineage.view'] },
     exports: { path: '/m/data-exports', title: '数据导出', grants: ['datasets.export', 'reviews.export'] }
 }
 

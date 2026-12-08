@@ -211,7 +211,6 @@ export default {
                 name: () => this.local(workspacePages[page].title),
                 svg: {
                     reviews: 'M9 5h6m-6 4h6m-8 9H5V3h14v10m-8 3 3 3 6-7',
-                    sources: 'M5 5h5v5H5zm9 9h5v5h-5zM10 7h6v7M8 10v7h6',
                     exports: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5'
                 }[page]
             }))

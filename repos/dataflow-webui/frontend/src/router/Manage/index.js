@@ -20,6 +20,13 @@ export default {
             component: workspaceComponent,
             meta: { title: '评测工作台', workspacePage: 'reviews' }
         },
+        {
+            path: 'source-lineage',
+            redirect: to => ({
+                path: '/m/materials',
+                query: typeof to.query.source === 'string' ? { lineage: to.query.source } : {}
+            })
+        },
         { path: 'training', component: () => AsyncLoad(() => import('@/views/manage/training/index.vue')), meta: { title: '模型训练' } },
         { path: 'multimodal', component: () => AsyncLoad(() => import('@/views/manage/multimodal/index.vue')), meta: { title: '图片 VQA' } },
         { path: 'generation', component: () => AsyncLoad(() => import('@/views/manage/generation/index.vue')), meta: { title: '文本生成' } },

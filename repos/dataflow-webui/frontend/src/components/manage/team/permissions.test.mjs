@@ -18,11 +18,14 @@ test('visualization alone enables both analysis pages without granting the workf
 })
 
 
-test('review, lineage and export pages follow their individual grants', () => {
+test('lineage access appears under raw datasets and review and export retain separate grants', () => {
     assert.deepEqual(visibleWorkspacePages({ permissions: ['reviews.participate'] }), ['reviews'])
-    assert.deepEqual(visibleWorkspacePages({ permissions: ['lineage.view'] }), ['sources'])
+    const lineageOnly = { permissions: ['lineage.view'] }
+    assert.ok(canOpenModule('/m/materials', lineageOnly))
+    assert.ok(!canOpenModule('/m/training-datasets', lineageOnly))
+    assert.deepEqual(visibleWorkspacePages(lineageOnly), [])
     assert.deepEqual(visibleWorkspacePages({ permissions: ['reviews.export'] }), ['exports'])
     assert.deepEqual(visibleWorkspacePages({
         permissions: ['reviews.manage', 'lineage.view', 'datasets.export']
-    }), ['reviews', 'sources', 'exports'])
+    }), ['reviews', 'exports'])
 })
