@@ -46,3 +46,33 @@ test('still handles delimited aligned and preserves incomplete blocks', () => {
     assert.match(parts[0].html, /katex-display/)
     assert.equal(parts[1].text, '\n' + String.raw`\begin{aligned}c &= d`)
 })
+
+test('renders the two extracted equations ending with tag 8', () => {
+    const source = String.raw`L _ { \mathrm { E D } } = - \sum _ { i = 1 } ^ { n } \sum _ { j \in \mathrm { B I O } } y _ { i , j } \log \hat { y } _ { i , j }\tag{8}
+f _ { q } = ( 1 - \delta ) . f _ { q } + \delta . \hat { f } _ { t } ( \mathcal { G } )\tag{8}
+See equation \tag{8}.`
+    const parts = reviewMathParts(source)
+    assert.equal(parts.filter(part => part.html).length, 2)
+    assert.match(parts[0].html, /<mtext>\(8\)<\/mtext>/)
+    assert.match(parts[2].html, /<mtext>\(8\)<\/mtext>/)
+    assert.equal(parts[3].text, '\nSee equation \\tag{8}.')
+})
+
+test('supports plain superscripts and subscripts without interpreting other HTML', () => {
+    assert.deepEqual(reviewMathParts('<sup>†</sup>(partially) self-evaluated and H<sub>2</sub>O <sup class="note">x</sup>'), [
+        { scriptTag: 'sup', text: '†' },
+        { text: '(partially) self-evaluated and H' },
+        { scriptTag: 'sub', text: '2' },
+        { text: 'O <sup class="note">x</sup>' }
+    ])
+})
+
+test('renders the evidence table and leaves an adjacent caption as prose', () => {
+    const source = 'Evidence\n| | Vanilla | MSLM |\n| --- | --- | --- |\n| PubMedBERT | 89.8 | 93.8±0.4 |\n| <b>other</b> | 1 | 2 |\nTable 13: Exact match'
+    const parts = reviewMathParts(source)
+    assert.equal(parts.length, 3)
+    assert.match(parts[1].table, /^<table>/)
+    assert.match(parts[1].table, /<td>93\.8±0\.4<\/td>/)
+    assert.match(parts[1].table, /&lt;b&gt;other&lt;\/b&gt;/)
+    assert.equal(parts[2].text, '\nTable 13: Exact match')
+})
