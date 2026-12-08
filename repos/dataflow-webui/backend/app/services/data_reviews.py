@@ -210,9 +210,16 @@ class DataReviews:
         scores=body.get('scores',{});conclusion=body.get('conclusion');comment=body.get('comment','');tags=body.get('tags',[])
         if conclusion not in {'pass','needs_changes','reject'}:raise LibraryError('请选择明确的最终结论')
         if not isinstance(comment,str) or not isinstance(tags,list) or set(tags)-set(batch['template']['tags']):raise LibraryError('评语或标签无效')
-        quick=batch.get('scoring_mode')=='quick'
-        if quick and conclusion!='pass' and not tags:raise LibraryError('请选择至少一个问题标签')
-        if ('其他' in tags or (not quick and conclusion!='pass')) and not comment.strip():raise LibraryError('此结论或标签需要评语')
+        quick=batch.get('scoring_mode')=='quick' or body.get('scoring_mode')=='quick'
+        if quick:
+            if conclusion!='pass' and not tags and batch['template']['tags']:
+                raise LibraryError('请选择至少一个问题标签')
+            if ('其他' in tags or (conclusion!='pass' and not tags)) and not comment.strip():
+                raise LibraryError('此结论或标签需要评语')
+            if scores:
+                raise LibraryError('精简评测无需填写分项评分')
+            return {'scores':{},'conclusion':conclusion,'comment':comment,'tags':tags}
+        if (conclusion!='pass' or '其他' in tags) and not comment.strip():raise LibraryError('此结论或标签需要评语')
         if set(scores)-{d['id'] for d in batch['template']['dimensions']}:raise LibraryError('评分维度不属于模板')
         for dim in batch['template']['dimensions']:
             value=scores.get(dim['id'])

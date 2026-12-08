@@ -140,16 +140,6 @@
                     ><label>随机种子<input v-model="reviewForm.seed" /></label
                     ><label>批次名称<input v-model="reviewForm.name" placeholder="可选" /></label
                     ><p class="wide">创建后可在批次内分配样本。</p>
-                    <label>评测方式
-                        <select v-model="reviewForm.scoring_mode">
-                            <option value="quick">精简评测</option>
-                            <option value="detailed">详细评分</option>
-                        </select>
-                    </label>
-                    <details v-if="reviewForm.scoring_mode === 'detailed'" class="wide">
-                        <summary>评分模板</summary>
-                        <textarea v-model="templateJson" rows="7" />
-                    </details>
                     <div class="wide">
                         <button class="primary" :disabled="busy || !reviewChoicesReady">创建固定批次</button>
                     </div>
@@ -414,7 +404,7 @@
                                         <button v-for="(label, value) in reviewConclusions" :key="value" type="button"
                                             :aria-pressed="conclusion === value" @click="conclusion = value">{{ label }}</button>
                                     </div>
-                                    <button type="button" @click="save(true)">跳过</button>
+                                    <button type="button" @click="skipReview">跳过</button>
                                     <button class="primary" :disabled="!canSubmitReview">提交并下一条</button>
                                 </fieldset>
                                 <div class="sample-navigation" role="group" aria-label="切换样本">
@@ -423,30 +413,8 @@
                                 </div>
                             </div>
                             <fieldset v-if="owned" class="review-fields" :disabled="busy">
-                                <details v-if="!quickReview" :key="'scores-' + item.id" open>
-                                    <summary>详细评分</summary>
-                                    <div
-                                        v-for="d in batch.template.dimensions"
-                                        :key="d.id"
-                                        class="score"
-                                    >
-                                        <label
-                                            >{{ d.name }}<small>{{ d.description }}</small></label
-                                        ><select v-model="scores[d.id]" :aria-label="d.name">
-                                            <option value="">请选择</option>
-                                            <option v-for="n in 5" :key="n" :value="n">
-                                                {{ n }} 分
-                                            </option>
-                                            <option value="unknown">无法判断</option></select
-                                        ><input
-                                            v-if="scores[d.id] === 'unknown'"
-                                            v-model="unknown[d.id]"
-                                            placeholder="无法判断的原因"
-                                        />
-                                    </div>
-                                </details>
                                 <div v-if="showReviewTags" class="tag-options">
-                                    <span>{{ quickReview && needsReviewReason ? '问题标签（至少选一项）' : '问题标签（可选）' }}</span>
+                                    <span>{{ needsReviewReason ? '问题标签（至少选一项）' : '问题标签（可选）' }}</span>
                                     <div>
                                         <label v-for="t in batch.template.tags" :key="t" class="tag-option" :class="{ 'tag-selected': tags.includes(t) }">
                                             <input type="checkbox" v-model="tags" :value="t" />{{ t }}
@@ -456,27 +424,12 @@
                                 <label v-if="requiresReviewComment" class="review-comment">说明
                                     <textarea v-model="comment" rows="2" />
                                 </label>
-                                <details :key="'options-' + item.id">
-                                    <summary>更多操作</summary>
-                                    <label v-if="!requiresReviewComment">评语（可选）<textarea v-model="comment" rows="2" /></label>
-                                    <button type="button" @click="save(false)">保存草稿</button>
-                                    <details v-if="can('datasets.edit')">
-                                        <summary>修改并通过</summary>
-                                        <label>修订内容<textarea v-model="revised" rows="8" /></label>
-                                        <label>修改原因<input v-model="reason" /></label>
-                                        <button type="button" @click="revise">保存修订并通过</button>
-                                    </details>
-                                </details>
                             </fieldset>
                             <p v-if="item.decision" class="feedback">
                                 {{ result(item.decision.conclusion) }} ·
                                 {{ item.decision.reviewer }} · {{ date(item.decision.time)
                                 }}<br />问题标签：{{ item.decision.tags?.join('、') || '无' }}<br />{{ item.decision.comment }}
                             </p>
-                            <details v-if="item.history.length">
-                                <summary>历史记录</summary>
-                                <pre>{{ item.history }}</pre>
-                            </details>
                         </form>
                     </div>
                 </div></template
@@ -656,13 +609,9 @@ const tab = ref(tabs.value[0]),
     exports = ref([]),
     batch = ref(null),
     index = ref(0),
-    scores = ref({}),
-    unknown = ref({}),
     conclusion = ref(''),
     comment = ref(''),
     tags = ref([]),
-    revised = ref(''),
-    reason = ref(''),
     baseline = ref(''),
     claimCount = ref(20)
 const eligibleReviewers = ref([])
@@ -700,31 +649,17 @@ const reviewListError = ref('')
 const reviewCreatePanel = ref(null)
 const reviewWorkbench = ref(null)
 const reviewConclusions = { pass: '通过', needs_changes: '需修改', reject: '拒绝' }
-const quickReview = computed(() => batch.value?.scoring_mode === 'quick')
 const needsReviewReason = computed(() => conclusion.value !== '' && conclusion.value !== 'pass')
-const showReviewTags = computed(() => !quickReview.value || needsReviewReason.value || tags.value.length > 0)
-const requiresReviewComment = computed(() => tags.value.includes('其他') || (!quickReview.value && needsReviewReason.value))
+const hasReviewTags = computed(() => Boolean(batch.value?.template.tags.length))
+const showReviewTags = computed(() => hasReviewTags.value && (needsReviewReason.value || tags.value.length > 0))
+const requiresReviewComment = computed(() => tags.value.includes('其他') || (needsReviewReason.value && !hasReviewTags.value))
 const canSubmitReview = computed(() => Boolean(conclusion.value) &&
-    (!quickReview.value || !needsReviewReason.value || tags.value.length > 0) &&
+    (!needsReviewReason.value || !hasReviewTags.value || tags.value.length > 0) &&
     (!requiresReviewComment.value || Boolean(comment.value.trim())))
 const reviewChoicesLoading = ref(false)
 const reviewChoicesReady = ref(false)
 const reviewChoicesError = ref('')
-const templateJson = ref(
-        JSON.stringify(
-            {
-                dimensions: [
-                    { id: 'correctness', name: '正确性', required: true },
-                    { id: 'support', name: '来源支持', required: true },
-                    { id: 'usability', name: '表达与可用性', required: true }
-                ],
-                tags: ['事实错误', '缺少依据', '答非所问', '格式错误', '重复', '图片不匹配', '其他']
-            },
-            null,
-            2
-        )
-    ),
-    reviewForm = ref({ source: '', count: null, seed: '0', name: '', scoring_mode: 'quick' }),
+const reviewForm = ref({ source: '', count: null, seed: '0', name: '' }),
     exportForm = ref({ source: '', batch: '', format: 'package', data_format: 'jsonl' }),
     mapping = ref('{}'),
     referencesOnly = ref(false),
@@ -762,16 +697,7 @@ const media = computed(() => {
                     refs.push(typeof b.image_url === 'object' ? b.image_url.url : b.image_url)
     return [...new Set(refs.map((r) => batch.value.media_bindings[r]).filter(Boolean))]
 })
-const formState = () =>
-        JSON.stringify([
-            scores.value,
-            unknown.value,
-            conclusion.value,
-            comment.value,
-            tags.value,
-            revised.value,
-            reason.value
-        ]),
+const formState = () => JSON.stringify([conclusion.value, comment.value, tags.value]),
     dirty = computed(() => owned.value && baseline.value !== formState()),
     uuid = () => crypto.randomUUID(),
     date = (x) => new Date(x).toLocaleString(),
@@ -972,7 +898,7 @@ async function createReview() {
             ...reviewForm.value,
             kind: choices.value.find((d) => d.id === reviewForm.value.source)?.kind || 'draft',
             count: reviewForm.value.count || undefined,
-            template: reviewForm.value.scoring_mode === 'detailed' ? JSON.parse(templateJson.value) : undefined,
+            scoring_mode: 'quick',
             assignment_mode: 'assigned',
             request_id: uuid()
         })
@@ -1003,17 +929,9 @@ function loadItem() {
     reassignTo.value = ''
     reassignReason.value = ''
     const d = item.value?.decision || item.value?.saved || {}
-    scores.value = {}
-    unknown.value = {}
-    for (const [k, v] of Object.entries(d.scores || {})) {
-        scores.value[k] = typeof v === 'object' ? 'unknown' : v
-        if (typeof v === 'object') unknown.value[k] = v.unknown
-    }
     conclusion.value = d.conclusion || ''
     comment.value = d.comment || ''
     tags.value = d.tags || []
-    revised.value = JSON.stringify(item.value?.row || {}, null, 2)
-    reason.value = ''
     baseline.value = formState()
 }
 function selectItem(n) {
@@ -1030,14 +948,6 @@ function leaveBatch() {
 }
 function decision() {
     return {
-        scores: Object.fromEntries(
-            Object.entries(scores.value)
-                .filter(([, v]) => v !== '')
-                .map(([k, v]) => [
-                    k,
-                    v === 'unknown' ? { unknown: unknown.value[k] || '' } : Number(v)
-                ])
-        ),
         conclusion: conclusion.value,
         comment: comment.value,
         tags: tags.value
@@ -1084,29 +994,19 @@ function advanceToPending() {
     loadItem()
     return true
 }
-async function save(skipped) {
+async function skipReview() {
     await action(async () => {
-        await itemRaw('save', { draft: decision(), skipped })
-        if (skipped) advanceToPending()
-        notice.value = skipped ? '已标记稍后处理。' : '草稿已保存。'
+        await itemRaw('save', { draft: { ...item.value.saved, ...decision() }, skipped: true })
+        advanceToPending()
+        notice.value = '已标记稍后处理。'
     })
 }
 async function submit() {
     if (!owned.value || !canSubmitReview.value) return
     await action(async () => {
-        await itemRaw('submit', decision())
+        await itemRaw('submit', { ...decision(), scoring_mode: 'quick' })
         notice.value = advanceToPending() ? '评测已提交。' : '评测已提交，当前没有其他待评测样本。'
     })
-}
-async function revise() {
-    await action(() =>
-        itemRaw('revise', {
-            ...decision(),
-            conclusion: 'pass',
-            row: JSON.parse(revised.value),
-            reason: reason.value
-        })
-    )
 }
 async function reopen() {
     const why = window.prompt('重开原因')
@@ -1472,12 +1372,8 @@ textarea {
     color: var(--team-accent);
     border-color: var(--team-accent);
 }
-.review-fields > details,
 .review-fields > .tag-options {
     margin-top: 8px;
-}
-.review-fields > details:first-child .score {
-    margin: 6px 0;
 }
 .review-fields .review-comment {
     margin: 8px 0 0;
@@ -1527,22 +1423,6 @@ fieldset {
     border: 0;
     min-width: 0;
 }
-.score {
-    display: flex;
-    gap: 16px;
-    align-items: center;
-    margin-bottom: 14px;
-}
-.score label {
-    width: 170px;
-    margin: 0;
-}
-.score select {
-    max-width: 140px;
-}
-.score input {
-    flex: 1;
-}
 details label {
     margin-top: 14px;
 }
@@ -1589,9 +1469,6 @@ button:disabled {
     }
     .table-wrap {
         overflow-x: auto;
-    }
-    .score {
-        flex-wrap: wrap;
     }
 }
 </style>

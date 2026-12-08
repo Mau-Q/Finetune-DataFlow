@@ -263,3 +263,21 @@ def test_quick_review_uses_conclusion_and_reason_tags(setup, conclusion, tags, c
     submitted = service.action(batch['id'], item_id, 'submit', payload, 'r1', ['review'])
     assert submitted['decision']['scores'] == {}
     assert service.detail(batch['id'], 'dev', ['develop'])['summary']['submitted'] == 1
+
+
+def test_legacy_batch_accepts_quick_submissions_and_keeps_detailed_scores(setup):
+    _, service, _, batch = setup
+    bid = batch['id']
+    service.claim_many(bid, 2, 'r1', ['review'])
+    first, second = service.detail(bid, 'r1', ['review'])['items']
+    service.action(bid, first['id'], 'submit', decision(first), 'r1', ['review'])
+
+    quick = dict(version=second['version'], request_id='quick-legacy', scoring_mode='quick',
+                 conclusion='needs_changes', tags=['缺少依据'])
+    service.action(bid, second['id'], 'submit', quick, 'r1', ['review'])
+
+    result = service.detail(bid, 'dev', ['develop'])
+    assert result['summary']['submitted'] == 2
+    assert result['summary']['dimensions']['correctness']['5'] == 1
+    assert result['items'][0]['decision']['scores'] == decision(first)['scores']
+    assert result['items'][1]['decision']['scores'] == {}
