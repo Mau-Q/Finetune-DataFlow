@@ -307,3 +307,27 @@ def test_legacy_batch_accepts_quick_submissions_and_keeps_detailed_scores(setup)
     assert result['summary']['dimensions']['correctness']['5'] == 1
     assert result['items'][0]['decision']['scores'] == decision(first)['scores']
     assert result['items'][1]['decision']['scores'] == {}
+
+
+def test_skip_assigned_review_while_backup_holds_dataset_lock(setup):
+    from app.services.dataset_persistence import dataset_lock
+
+    lib, service, body, _ = setup
+    batch = service.create(dict(body, request_id='skip-during-backup', assignment_mode='assigned'), 'dev')
+    bid = batch['id']
+    service.assign(bid, {'version': 1, 'allocations': [{'reviewer': 'r1', 'count': 1}]}, 'dev', ['develop'])
+    [item] = service.detail(bid, 'r1', ['review'])['items']
+    draft = {'conclusion': 'reject', 'tags': []}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with dataset_lock(lib.root.parent):
+            result = executor.submit(service.action, bid, item['id'], 'save', {
+                'version': item['version'], 'draft': draft, 'skipped': True
+            }, 'r1', ['review'])
+            updated = result.result(timeout=3)
+
+    assert updated['skipped'] and updated['saved'] == draft
+    assert updated['owner'] == 'r1' and updated['status'] == 'claimed'
+    assert updated['version'] == item['version'] + 1
+    review = service.detail(bid, 'r1', ['review'])
+    assert review['summary']['skipped'] == 1 and review['summary']['submitted'] == 0
+    assert review['version'] == batch['version'] + 1

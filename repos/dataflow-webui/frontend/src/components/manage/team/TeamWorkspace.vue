@@ -339,14 +339,15 @@
                         </div>
                         <form class="card review-bar" aria-label="人工评测" @submit.prevent="submit">
                             <p v-if="error" role="alert" class="team-error feedback">{{ error }}</p>
-                            <p v-if="notice" role="status" class="feedback">{{ notice }}</p>
+                            <p v-if="skipPending" role="status" class="feedback">正在保存跳过状态…</p>
+                            <p v-else-if="notice" role="status" class="feedback">{{ notice }}</p>
                             <div class="review-controls">
                                 <fieldset v-if="owned" class="review-actions" :disabled="busy">
                                     <div class="conclusions" role="group" aria-label="最终结论">
                                         <button v-for="(label, value) in reviewConclusions" :key="value" type="button"
                                             :aria-pressed="conclusion === value" @click="conclusion = value">{{ label }}</button>
                                     </div>
-                                    <button type="button" @click="skipReview">跳过</button>
+                                    <button type="button" @click="skipReview">{{ skipPending ? '正在跳过…' : '跳过' }}</button>
                                     <button class="primary" :disabled="!canSubmitReview">提交并下一条</button>
                                 </fieldset>
                                 <div class="sample-navigation" role="group" aria-label="切换样本">
@@ -582,6 +583,7 @@ const reviewListLoading = ref(false)
 const reviewListLoaded = ref(false)
 const reviewListError = ref('')
 const reviewCreatePanel = ref(null)
+const skipPending = ref(false)
 const reviewConclusions = { pass: '通过', needs_changes: '需修改', reject: '拒绝' }
 const needsReviewReason = computed(() => conclusion.value !== '' && conclusion.value !== 'pass')
 const hasReviewTags = computed(() => Boolean(batch.value?.template.tags.length))
@@ -865,14 +867,20 @@ function decision() {
 async function itemRaw(operation, extra = {}) {
     const position = index.value
     const id = batch.value.id
-    const sampleId = item.value.id
-    await request(`/api/v1/team-data/reviews/${id}/items/${sampleId}/${operation}`, {
-        version: item.value.version,
+    const sample = item.value
+    const updated = await request(`/api/v1/team-data/reviews/${id}/items/${sample.id}/${operation}`, {
+        version: sample.version,
         request_id: uuid(),
         ...extra
     })
-    batch.value = await request(`/api/v1/team-data/reviews/${id}`)
-    restoreSamplePosition(sampleId, position)
+    if (operation === 'save') {
+        const items = batch.value.items
+        items[items.findIndex(entry => entry.id === sample.id)] = updated
+        batch.value.summary.skipped += Number(Boolean(updated.skipped)) - Number(Boolean(sample.skipped))
+    } else {
+        batch.value = await request(`/api/v1/team-data/reviews/${id}`)
+    }
+    restoreSamplePosition(sample.id, position)
 }
 async function actItem(operation, extra = {}) {
     await action(() => itemRaw(operation, extra))
@@ -904,10 +912,16 @@ function advanceToPending() {
     return true
 }
 async function skipReview() {
+    if (!owned.value) return
     await action(async () => {
-        await itemRaw('save', { draft: { ...item.value.saved, ...decision() }, skipped: true })
-        advanceToPending()
-        notice.value = '已标记稍后处理。'
+        skipPending.value = true
+        try {
+            await itemRaw('save', { draft: { ...item.value.saved, ...decision() }, skipped: true })
+            advanceToPending()
+            notice.value = '已标记稍后处理。'
+        } finally {
+            skipPending.value = false
+        }
     })
 }
 async function submit() {

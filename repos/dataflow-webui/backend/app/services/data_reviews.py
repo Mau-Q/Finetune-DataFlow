@@ -3,6 +3,7 @@ import copy
 import json
 import random
 import uuid
+from contextlib import nullcontext
 from app.services.data_library import LibraryError, _json_bytes, _hash, _now
 from app.services.dataset_persistence import checkpoint
 from app.services.training_lifecycle import TrainingLifecycle
@@ -322,7 +323,8 @@ class DataReviews:
                 return {'claimed':claimed,'count':len(claimed)}
 
     def action(self,bid,iid,operation,body,actor,roles):
-        with self.lib._writing():
+        # Saving a draft only updates its SQLite row and can run during a backup.
+        with nullcontext() if operation=='save' else self.lib._writing():
             with self.db.transaction() as c:
                 b=self._batch(c,bid,actor,roles)
                 result=c.execute('SELECT payload FROM review_items WHERE id=? AND batch=?',(iid,bid)).fetchone()
@@ -380,10 +382,13 @@ class DataReviews:
                             else:raise LibraryError('操作无效')
                 item['version']+=1
                 c.execute('UPDATE review_items SET payload=? WHERE id=?',(self.db.encode(item),iid))
-                c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
-                if all(json.loads(r[0])['status']=='submitted' for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))):
-                    b['status']='completed';c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
-                return self._participant_item(item) if hide_drafts else item
+                if operation!='save':
+                    c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
+                    if all(json.loads(r[0])['status']=='submitted' for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))):
+                        b['status']='completed';c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
+        if operation=='save':
+            checkpoint(self.lib.root.parent)
+        return self._participant_item(item) if hide_drafts else item
 
     def close(self,bid,actor,roles,version):
         if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)
