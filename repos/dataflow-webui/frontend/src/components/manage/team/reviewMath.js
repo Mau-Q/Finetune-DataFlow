@@ -16,6 +16,17 @@ const patterns = [
 ]
 const markup = new RegExp(patterns.map(pattern => pattern.source).join('|'), 'gm')
 
+const tableCellMarkup = new RegExp(patterns.slice(1).map(pattern => pattern.source).join('|'), 'gm')
+
+tableMarkdown.renderer.rules.text = (tokens, index) => {
+    const escape = tableMarkdown.utils.escapeHtml
+    return splitMarkup(tokens[index].content, tableCellMarkup).map(part => {
+        if (part.html) return part.html
+        const text = escape(part.text)
+        return part.scriptTag ? '<' + part.scriptTag + '>' + text + '</' + part.scriptTag + '>' : text
+    }).join('')
+}
+
 function renderPart(groups) {
     if (groups.table !== undefined) {
         const table = tableMarkdown.render(groups.table)
@@ -34,10 +45,10 @@ function renderPart(groups) {
     }
 }
 
-export function reviewMathParts(text) {
+function splitMarkup(text, pattern) {
     const parts = []
     let start = 0
-    for (const match of text.matchAll(markup)) {
+    for (const match of text.matchAll(pattern)) {
         const rendered = renderPart(match.groups)
         if (!rendered) continue
         if (match.index > start) parts.push({ text: text.slice(start, match.index) })
@@ -46,4 +57,8 @@ export function reviewMathParts(text) {
     }
     if (start < text.length) parts.push({ text: text.slice(start) })
     return parts
+}
+
+export function reviewMathParts(text) {
+    return splitMarkup(text, markup)
 }

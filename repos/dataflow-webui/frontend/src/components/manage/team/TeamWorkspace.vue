@@ -270,12 +270,20 @@
                         <div class="columns">
                             <section class="card">
                                 <h3>来源与上下文</h3>
-                                <p v-if="item.source_missing" class="warn feedback">
+                                <template v-if="paperSource">
+                                    <h4 class="paper-title">{{ paperSource.title }}</h4>
+                                    <details v-for="(evidence, n) in paperSource.evidence" :key="item.id + ':' + n"
+                                        class="paper-evidence" :open="n === 0">
+                                        <summary>
+                                            {{ evidence.id ? '证据 ' + evidence.id : '样本证据' }}
+                                            <small v-if="evidence.page"> · PDF 第 {{ evidence.page }} 页</small>
+                                            <small v-if="evidence.kind && evidence.kind !== 'unknown'"> · {{ evidence.kind }}</small>
+                                        </summary>
+                                        <ReviewMath :text="evidence.text" />
+                                    </details>
+                                </template>
+                                <p v-if="item.source_missing && !paperSource" class="warn feedback">
                                     来源缺失或待确认，可记录无法判断及原因。
-                                </p>
-                                <p v-for="s in item.sources" :key="s.task_id + s.artifact_id">
-                                    任务 {{ s.task_id }} · 产物 {{ s.artifact_id }} · 第
-                                    {{ Number(s.row_index) + 1 }} 条
                                 </p>
                                 <img
                                     v-for="mid in media"
@@ -283,15 +291,24 @@
                                     :src="`/api/v1/team-data/reviews/${batch.id}/items/${item.id}/media/${mid}`"
                                     alt="样本引用图片"
                                 />
-                                <p v-for="c in item.context || []" :key="c.id">
-                                    <a
-                                        :href="`/api/v1/team-data/reviews/${batch.id}/items/${item.id}/context/${c.id}`"
-                                        target="_blank"
-                                        rel="noopener"
-                                        >查看 {{ c.name }}</a
-                                    >
-                                </p><iframe v-for="c in item.context || []" :key="'frame-'+c.id" :src="`/api/v1/team-data/reviews/${batch.id}/items/${item.id}/context/${c.id}`" :title="c.name" :sandbox="/\.pdf$/i.test(c.name) ? undefined : 'allow-same-origin'" class="context-frame"></iframe>
-                                <small>修订 {{ item.revision.slice(0, 16) }}</small>
+                                <template v-for="file in previewFiles" :key="file.id">
+                                    <p><a :href="reviewFileUrl(file)" target="_blank" rel="noopener">查看 {{ file.name }}</a></p>
+                                    <iframe :src="reviewFileUrl(file)" :title="file.name"
+                                        :sandbox="/\.pdf$/i.test(file.name) ? undefined : 'allow-same-origin'"
+                                        class="context-frame" loading="lazy"></iframe>
+                                </template>
+                                <details :key="item.id" class="review-trace">
+                                    <summary>任务来源</summary>
+                                    <p v-for="source in item.sources" :key="source.task_id + ':' + source.artifact_id + ':' + source.row_index">
+                                        任务 {{ source.task_id }} · 产物 {{ source.artifact_id }} · 第 {{ Number(source.row_index) + 1 }} 条
+                                    </p>
+                                    <ul v-if="item.context?.length">
+                                        <li v-for="file in item.context" :key="file.id">
+                                            <a :href="reviewFileUrl(file)" target="_blank" rel="noopener">查看任务输入 {{ file.name }}</a>
+                                        </li>
+                                    </ul>
+                                    <small>修订 {{ item.revision.slice(0, 16) }}</small>
+                                </details>
                             </section>
                             <section class="card">
                                 <h3>生成内容</h3>
@@ -303,9 +320,15 @@
                                     </article></template
                                 >
                                 <div v-else v-for="(v, k) in item.row" :key="k" class="field">
-                                    <small>{{ fieldLabel(k) }}</small>
-                                    <ReviewMath v-if="typeof v === 'string'" :text="v" />
-                                    <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
+                                    <details v-if="k === 'input' && paperSource && item.row.instruction" :key="item.id">
+                                        <summary>完整模型输入</summary>
+                                        <ReviewMath :text="v" />
+                                    </details>
+                                    <template v-else>
+                                        <small>{{ fieldLabel(k) }}</small>
+                                        <ReviewMath v-if="typeof v === 'string'" :text="v" />
+                                        <p v-else class="preserve">{{ JSON.stringify(v, null, 2) }}</p>
+                                    </template>
                                 </div>
                             </section>
                         </div>
@@ -506,6 +529,7 @@ import { ref, computed, inject, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from './client'
 import ReviewMath from './ReviewMath.vue'
+import { paperReviewSource, previewReviewFiles } from './reviewSource'
 const props = defineProps(['user', 'project', 'selection'])
 const teamWorkspace = inject('teamWorkspace', null)
 const router = useRouter()
@@ -603,6 +627,11 @@ const choices = computed(() => [
             item.value?.status === 'claimed' &&
             batch.value.status === 'in_progress'
     )
+const paperSource = computed(() => paperReviewSource(item.value?.row?.input))
+const previewFiles = computed(() => previewReviewFiles(item.value?.context, paperSource.value))
+function reviewFileUrl(file) {
+    return `/api/v1/team-data/reviews/${batch.value.id}/items/${item.value.id}/context/${file.id}`
+}
 const media = computed(() => {
     const row = item.value?.row || {},
         refs = [...(row.images || []), ...(row.image ? [row.image] : [])]
@@ -1162,6 +1191,20 @@ textarea {
     min-width: 0;
     max-height: 650px;
     overflow: auto;
+}
+.paper-title {
+    font-size: 16px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+.paper-evidence,
+.review-trace {
+    border-top: 1px solid var(--team-border);
+    margin-top: 14px;
+    padding-top: 12px;
+}
+.review-trace {
+    overflow-wrap: anywhere;
 }
 .columns img {
     max-width: 100%;

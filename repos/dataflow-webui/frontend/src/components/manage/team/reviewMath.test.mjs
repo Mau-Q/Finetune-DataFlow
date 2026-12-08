@@ -76,3 +76,12 @@ test('renders the evidence table and leaves an adjacent caption as prose', () =>
     assert.match(parts[1].table, /&lt;b&gt;other&lt;\/b&gt;/)
     assert.equal(parts[2].text, '\nTable 13: Exact match')
 })
+
+test('renders scripts and LaTeX in table cells while escaping other tags', () => {
+    const parts = reviewMathParts('| Interval | Score |\n| --- | --- |\n| [t<sub>stop</sub>,t<sub>early</sub>] | $x_i^2$<sup>†</sup> <b>literal</b> |')
+    assert.equal(parts.length, 1)
+    assert.match(parts[0].table, /\[t<sub>stop<\/sub>,t<sub>early<\/sub>\]/)
+    assert.match(parts[0].table, /class="katex"/)
+    assert.match(parts[0].table, /<sup>†<\/sup>/)
+    assert.match(parts[0].table, /&lt;b&gt;literal&lt;\/b&gt;/)
+})
