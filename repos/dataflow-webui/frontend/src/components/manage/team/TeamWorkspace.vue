@@ -68,7 +68,7 @@
                                 {{ b.total_available }}
                             </td>
                             <td>{{ state(b.status) }}</td>
-                            <td><button :disabled="busy" @click="router.push({ name: 'review-batch', params: { batchId: b.id } })">进入评测</button><button v-if="canManageReviews && b.summary.submitted === 0" :disabled="busy" @click="deleteBatch(b)">删除批次</button></td>
+                            <td><button :disabled="busy" @click="router.push({ name: 'review-batch', params: { batchId: b.id } })">进入评测</button><button v-if="canManageReviews && (b.status === 'closed' || b.summary.submitted === 0)" :disabled="busy" @click="deleteBatch(b)">{{ deletingBatchId === b.id ? '正在删除…' : '删除批次' }}</button></td>
                         </tr>
                     </tbody>
                 </table>
@@ -541,6 +541,7 @@ const validAllocation = computed(() => {
     return assignmentPeopleReady.value && count > 0 && count <= (batch.value?.assignment?.unassigned ?? 0) &&
         plan.every(entry => Number.isInteger(entry.count) && (assignmentMode.value === 'average' || entry.count > 0))
 })
+const deletingBatchId = ref('')
 const reviewListLoading = ref(false)
 const reviewListLoaded = ref(false)
 const reviewListError = ref('')
@@ -898,11 +899,20 @@ async function closeBatch() {
     })
 }
 async function deleteBatch(b) {
-    if (!window.confirm(`删除「${b.name}」及其未提交的评测进度？此操作无法撤销。`)) return
+    if (busy.value) return
+    if (!window.confirm(`删除「${b.name}」及其评测记录？此操作无法撤销。`)) return
     await action(async () => {
-        await request(`/api/v1/team-data/reviews/${b.id}`, { version: b.version }, 'DELETE')
-        batches.value = await request('/api/v1/team-data/reviews')
-        notice.value = '批次已删除。'
+        deletingBatchId.value = b.id
+        try {
+            await request(`/api/v1/team-data/reviews/${b.id}`, {
+                version: b.version,
+                discard_decisions: b.status === 'closed'
+            }, 'DELETE')
+            batches.value = batches.value.filter(batch => batch.id !== b.id)
+            notice.value = '批次已删除。'
+        } finally {
+            deletingBatchId.value = ''
+        }
     })
 }
 async function derive() {

@@ -64,7 +64,11 @@ def review_detail(bid:str,request:Request):
 @router.delete('/reviews/{bid}')
 async def delete_review(bid:str,request:Request):
     user,roles=identity(request)
-    return call(reviews().delete,bid,user,roles,(await object_body(request)).get('version'))
+    body=await object_body(request)
+    return await run_in_threadpool(
+        lambda: call(reviews().delete,bid,user,roles,body.get('version'),
+                     discard_decisions=body.get('discard_decisions',False))
+    )
 
 
 @router.post('/reviews/{bid}/close')

@@ -120,6 +120,32 @@ def test_delete_preserves_submitted_reviews_and_exports(setup):
     assert exported.value.status==409
 
 
+
+def test_delete_closed_reviewed_batches_while_backup_holds_dataset_lock(setup):
+    from app.services.dataset_persistence import dataset_lock
+
+    lib, service, body, first = setup
+    second = service.create(dict(body, request_id='second-delete'), 'dev')
+    closed = []
+    for batch in (first, second):
+        [iid] = service.claim_many(batch['id'], 1, 'r1', ['review'])['claimed']
+        item = next(i for i in service.detail(batch['id'], 'r1', ['review'])['items'] if i['id']==iid)
+        service.action(batch['id'], iid, 'submit', decision(item), 'r1', ['review'])
+        with pytest.raises(LibraryError):
+            service.delete(batch['id'],'dev',['develop'],batch['version'],discard_decisions=True)
+        closed.append(service.close(batch['id'], 'dev', ['develop'], batch['version']))
+    with pytest.raises(LibraryError):
+        service.delete(closed[0]['id'],'dev',['develop'],closed[0]['version'])
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with dataset_lock(lib.root.parent):
+            for batch in closed:
+                result = executor.submit(
+                    service.delete, batch['id'], 'dev', ['develop'], batch['version'], discard_decisions=True
+                )
+                assert result.result(timeout=3) == {'deleted': batch['id']}
+    assert not service.list('dev', ['develop'])
+
 def test_revision_conflict_validation_idempotency_and_history(setup):
     lib,s,body,b=setup;i=s.detail(b['id'],'r1',['review'])['items'][0]
     i=s.action(b['id'],i['id'],'claim',{'version':1},'r1',['review'])
