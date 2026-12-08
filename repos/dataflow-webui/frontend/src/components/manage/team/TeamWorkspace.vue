@@ -276,7 +276,7 @@
                         </div>
                         <div class="columns">
                             <section class="card">
-                                <h3>Input</h3>
+                                <h3>{{ dpoContent ? "Prompt" : "Input" }}</h3>
                                 <template v-if="dpoContent?.question">
                                     <h4 class="model-field-label">问题</h4>
                                     <ReviewMath class="dpo-question" :text="dpoContent.question" />
