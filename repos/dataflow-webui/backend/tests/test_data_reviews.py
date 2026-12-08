@@ -331,3 +331,34 @@ def test_skip_assigned_review_while_backup_holds_dataset_lock(setup):
     review = service.detail(bid, 'r1', ['review'])
     assert review['summary']['skipped'] == 1 and review['summary']['submitted'] == 0
     assert review['version'] == batch['version'] + 1
+
+
+def test_submit_reviews_during_backup_returns_scoped_summary_without_samples(setup):
+    from app.services.dataset_persistence import dataset_lock
+
+    lib, service, body, _ = setup
+    batch = service.create(dict(body, request_id='submit-during-backup', assignment_mode='assigned'), 'dev')
+    bid = batch['id']
+    service.assign(bid, {'version': 1, 'allocations': [
+        {'reviewer': 'r1', 'count': 1}, {'reviewer': 'r2', 'count': 1}
+    ]}, 'dev', ['develop'])
+    [first] = service.detail(bid, 'r1', ['review'])['items']
+    [second] = service.detail(bid, 'r2', ['review'])['items']
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with dataset_lock(lib.root.parent):
+            result = executor.submit(service.action, bid, first['id'], 'submit', decision(first),
+                                     'r1', ['review'], include_summary=True).result(timeout=3)
+            assert result['item']['decision']['conclusion'] == 'pass'
+            assert result['batch']['status'] == 'in_progress'
+            assert result['batch']['reviewers'] == ['r1']
+            assert result['batch']['summary']['submitted'] == result['batch']['summary']['total'] == 1
+            assert 'items' not in result['batch'] and 'assignment' not in result['batch']
+
+            result = executor.submit(service.action, bid, second['id'], 'submit', decision(second),
+                                     'r2', ['develop', 'review'], include_summary=True).result(timeout=3)
+            assert result['batch']['status'] == 'completed' and result['batch']['summary']['pass'] == 2
+            assert 'items' not in result['batch']
+            assert [entry['submitted'] for entry in result['batch']['assignment']['progress']] == [1, 1]
+    assert service.action(bid, second['id'], 'submit', decision(second),
+                          'r2', ['develop', 'review'], include_summary=True) == result

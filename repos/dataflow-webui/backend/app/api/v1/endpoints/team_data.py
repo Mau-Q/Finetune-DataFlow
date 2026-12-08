@@ -97,10 +97,12 @@ def derive_review(bid:str,request:Request):
 
 
 @router.post('/reviews/{bid}/items/{iid}/{operation}')
-async def review_action(bid:str,iid:str,operation:str,request:Request):
+async def review_action(bid:str,iid:str,operation:str,request:Request,include_summary:bool=False):
     user,roles=identity(request)
     body=await object_body(request)
-    return await run_in_threadpool(lambda: call(reviews().action,bid,iid,operation,body,user,roles))
+    return await run_in_threadpool(
+        lambda: call(reviews().action,bid,iid,operation,body,user,roles,include_summary=include_summary)
+    )
 
 
 @router.get('/reviews/{bid}/items/{iid}/media/{mid}')

@@ -322,9 +322,10 @@ class DataReviews:
                     if len(claimed)>=count:break
                 return {'claimed':claimed,'count':len(claimed)}
 
-    def action(self,bid,iid,operation,body,actor,roles):
-        # Saving a draft only updates its SQLite row and can run during a backup.
-        with nullcontext() if operation=='save' else self.lib._writing():
+    def action(self,bid,iid,operation,body,actor,roles,*,include_summary=False):
+        # Only revising a sample can update dataset files. SQLite serializes the
+        # remaining review operations while an online backup reads the database.
+        with self.lib._writing() if operation=='revise' else nullcontext():
             with self.db.transaction() as c:
                 b=self._batch(c,bid,actor,roles)
                 result=c.execute('SELECT payload FROM review_items WHERE id=? AND batch=?',(iid,bid)).fetchone()
@@ -337,7 +338,7 @@ class DataReviews:
                         raise LibraryError('此样本未分配给你',404)
                 hide_drafts=self._review_scope(b,actor,roles)=='mine'
                 if operation in {'submit','revise'} and item.get('decision') and key and item['decision'].get('request_id')==key and item['decision']['reviewer']==actor:
-                    return self._participant_item(item) if hide_drafts else item
+                    return self._action_result(c,b,item,actor,roles,hide_drafts,include_summary)
                 if body.get('version')!=item['version']:raise LibraryError('评测项已更新，请刷新',409)
                 manager=bool(set(roles)&{'manage','develop'})
                 if operation=='reopen':
@@ -382,13 +383,30 @@ class DataReviews:
                             else:raise LibraryError('操作无效')
                 item['version']+=1
                 c.execute('UPDATE review_items SET payload=? WHERE id=?',(self.db.encode(item),iid))
-                if operation!='save':
+                if operation in {'submit','revise'}:
+                    unfinished=c.execute(
+                        "SELECT 1 FROM review_items WHERE batch=? AND json_extract(payload,'$.status') IS NOT 'submitted' LIMIT 1",
+                        (bid,),
+                    ).fetchone()
+                    if not unfinished:
+                        b['status']='completed'
+                        c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
+                elif operation=='reopen':
                     c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
-                    if all(json.loads(r[0])['status']=='submitted' for r in c.execute('SELECT payload FROM review_items WHERE batch=?',(bid,))):
-                        b['status']='completed';c.execute('UPDATE review_batches SET payload=? WHERE id=?',(self.db.encode(b),bid))
-        if operation=='save':
+                response=self._action_result(c,b,item,actor,roles,hide_drafts,include_summary)
+        if operation!='revise':
             checkpoint(self.lib.root.parent)
-        return self._participant_item(item) if hide_drafts else item
+        return response
+
+    def _action_result(self,c,batch,item,actor,roles,mine,include_summary):
+        item=self._participant_item(item) if mine else item
+        if not include_summary:
+            return item
+        batch=self._summarize_batch(
+            c,batch,include=False,owner=actor if mine else None,
+            include_progress=bool(set(roles)&{'manage','develop'}),
+        )
+        return {'item':item,'batch':batch}
 
     def close(self,bid,actor,roles,version):
         if not set(roles)&{'manage','develop'}:raise LibraryError('需要开发权限',403)
